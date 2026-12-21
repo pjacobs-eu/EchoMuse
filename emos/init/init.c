@@ -44,7 +44,19 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Partition layout. The defaults are biscuit's. A build for the Echo Spot
+ * (rook) defines EMOS_ROOK: its boot is p9, and p10 -- biscuit's boot, which
+ * the rollback WRITES -- is the Spot's recovery. An image is built from one
+ * device's own boot partition, so the layout is a build-time fact. */
+#ifdef EMOS_ROOK
+#define CACHE     "/dev/block/mmcblk0p12"
+#define BOOTDEV   "/dev/block/mmcblk0p9"
+#define DATADEV   "/dev/block/mmcblk0p13"
+#define SYSTEM_PART_DEFAULT 11
+#else
 #define CACHE     "/dev/block/mmcblk0p15"
+#define DATADEV   "/dev/block/mmcblk0p16"
+#endif
 #define USBDIR    "/sys/class/android_usb/android0"
 #define TTY       "/dev/ttyGS0"
 /* The raw trail fits in the 1024 bytes before ext4's superblock, the only
@@ -229,6 +241,14 @@ static int mknodes(void)
         closedir(d);
     }
     umask(old);
+#ifdef EMOS_ROOK
+    /* p10 is the Spot's RECOVERY and biscuit's boot. The controller's emOS
+     * update and anything else written for a Dot would flash a boot image
+     * over it, so under emOS the node does not exist: such a write fails
+     * instead of taking the way back with it. */
+    unlink("/dev/block/mmcblk0p10");
+    unlink("/dev/mmcblk0p10");
+#endif
     return made;
 }
 
@@ -1407,7 +1427,9 @@ static int wr(const char *path, const char *val)
  * Absent means an image built before this existed: fall back to p13, which is
  * what those images hardcoded, so they keep booting exactly as they did.
  */
+#ifndef SYSTEM_PART_DEFAULT
 #define SYSTEM_PART_DEFAULT 13
+#endif
 
 /* The value of `key` on the cmdline, copied into `out`. NULL when absent.
  *
@@ -1589,8 +1611,9 @@ static const char *serialno(void)
  * Anything else is biscuit, which every emOS image before radar assumed. */
 #define RADAR_TYPE_ID "A7WXQPH584YP"
 #define DONUT_TYPE_ID "A32DOYMUN6DTXA"
+#define ROOK_TYPE_ID  "A10A33FOX2NUBK"
 
-enum board { BOARD_BISCUIT, BOARD_RADAR, BOARD_DONUT };
+enum board { BOARD_BISCUIT, BOARD_RADAR, BOARD_DONUT, BOARD_ROOK };
 
 static int idme_type_is(const char *raw, const char *id)
 {
@@ -1604,6 +1627,8 @@ static enum board board_of(const char *raw)
         return BOARD_RADAR;
     if (idme_type_is(raw, DONUT_TYPE_ID))
         return BOARD_DONUT;
+    if (idme_type_is(raw, ROOK_TYPE_ID))
+        return BOARD_ROOK;
     return BOARD_BISCUIT;
 }
 
@@ -2591,11 +2616,18 @@ static void wpa_ctrl_dir(const char *conf, char *out, size_t n)
  * unload mid-probe: an rmmod then panicked the kernel. */
 #define SDIO_FW_DIR "/system/vendor/firmware"
 
+/* The Spot's WiFi is a Broadcom BCM43569 on USB. FireOS loads bcmdhd.ko with
+ * no arguments (its parameters all read empty on 02ET, 2026-12-20) and the
+ * driver downloads the chip's firmware from the same directory. */
+static const char *const rook_wifi_mods[] = {
+    "/system/lib/modules/bcmdhd.ko", NULL };
+
 static int sdio_wifi_bringup(void)
 {
-    static const char *const mods[] = {
+    static const char *const donut_mods[] = {
         "/system/lib/modules/wlan_mt76x8_sdio_prealloc.ko",
         "/system/lib/modules/wlan_mt76x8_sdio.ko", NULL };
+    const char *const *mods = board() == BOARD_ROOK ? rook_wifi_mods : donut_mods;
     int r = wr("/sys/module/firmware_class/parameters/path", SDIO_FW_DIR);
     netlog("wifi: firmware path rc=%d errno=%d\n", r, r ? errno : 0);
     for (int i = 0; mods[i]; i++) {
@@ -2704,8 +2736,11 @@ static void net_main(void)
     const char *ldr = first_exec(loaders);
     /* The donut has neither launcher but is a FireOS 6 userspace, so it takes
      * the vendor layout's supplicant and DHCP. */
-    int sdio = board() == BOARD_DONUT;
-    int vendor = sdio || (access("/system/bin/6620_launcher", X_OK) != 0
+    /* The Spot loads a module too, but is a FireOS 5 userspace: it keeps
+     * /system's supplicant and dhcpcd. */
+    int rook = board() == BOARD_ROOK;
+    int sdio = board() == BOARD_DONUT || rook;
+    int vendor = (sdio && !rook) || (access("/system/bin/6620_launcher", X_OK) != 0
                           && access("/system/vendor/bin/wmt_launcher", X_OK) == 0);
     char *loader[] = { (char *)(ldr ? ldr : loaders[0]), NULL };
     char *launch[] = { vendor ? "/system/vendor/bin/wmt_launcher"
@@ -2792,7 +2827,7 @@ static void net_main(void)
     if (sdio) {
         if (sdio_wifi_bringup())
             netlog("wifi: module load failed, wlan0 will not appear\n");
-        else
+        else if (!rook)
             sdio_bt_bringup();
     } else {
         waitpid(spawn(loader), &st, 0);
@@ -3229,13 +3264,13 @@ int main(int argc, char **argv)
     const char *fsck_bin = first_exec(fscks);
     int fs = -1;
     if (fsck_bin) {
-        char *fsck[] = { (char *)fsck_bin, "-p", "/dev/block/mmcblk0p16", NULL };
+        char *fsck[] = { (char *)fsck_bin, "-p", DATADEV, NULL };
         fs = run_wait(fsck);
     }
     note("stage=fsck_data status=%d by=%s\n", fs, fsck_bin ? fsck_bin : "none");
     led_step();                                  /* 3: fsck /data */
 
-    r = mount("/dev/block/mmcblk0p16", "/data", "ext4", 0, NULL);
+    r = mount(DATADEV, "/data", "ext4", 0, NULL);
     if (r == 0)
         trail_open();
     note("stage=mount_data rc=%d errno=%d\n", r, r ? errno : 0);
@@ -3531,6 +3566,13 @@ int main(int argc, char **argv)
                          NULL };
 
     svc_add("net", NULL, NULL, NULL);       /* forked in-process, see below */
+    /* The Spot's display: clock, and the LED ring the firmware writes to
+     * /dev/emring drawn at the screen's edge. On /data, not in the ramdisk:
+     * the ramdisk must end below the kernel's log area at 0x44400000, 4MB
+     * above where it loads. Not installed on other boards,
+     * where the service is logged once as absent and left alone. */
+    static char *display[] = { "/data/local/bin/rookdisplay", NULL };
+    svc_add("display", display, "/data/local/bin/rookdisplay", NULL);
     svc_add("syslogd", syslogd, NULL, NULL);
     svc_add("klogd", klogd, NULL, NULL);
     /* EchoMuse waits for the network stage to finish, and the wait is about

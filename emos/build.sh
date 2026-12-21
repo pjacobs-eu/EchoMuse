@@ -76,7 +76,7 @@ echo "reference kernel is $ARCH: building a matching init"
 CC=${CC:-$NDK/$TRIPLE-clang}
 
 if [ -x "$CC" ]; then
-    "$CC" -static -O2 -Wall -o "$WORK/init" "$HERE/init/init.c"
+    "$CC" -static -O2 -Wall $EMOS_CFLAGS -o "$WORK/init" "$HERE/init/init.c"
 else
     echo "building init in the echomuse-compiler image ($CC not found)"
     docker run --rm -v "$HERE":/emos -v "$WORK":/out -w /emos echomuse-compiler \

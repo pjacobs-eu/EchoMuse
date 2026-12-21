@@ -147,8 +147,9 @@ func TestRookResolvesByNameOnly(t *testing.T) {
 	if want := []string{"/dev/input/event1", "/dev/input/event4"}; !reflect.DeepEqual(l.Keys, want) {
 		t.Errorf("keys %q, want %q", l.Keys, want)
 	}
-	if l.LEDRing != "" {
-		t.Errorf("led ring %q on a board with a screen and no ring", l.LEDRing)
+	// Overlay: the ring is emos/rookdisplay's emulation, stated as a path.
+	if l.LEDRing != "/dev/emring" {
+		t.Errorf("led ring %q, want rookdisplay's /dev/emring", l.LEDRing)
 	}
 	if l.MuteLEDGPIO != "" {
 		t.Errorf("mute LED gpio %q: 444 is the kernel's own input on this board", l.MuteLEDGPIO)

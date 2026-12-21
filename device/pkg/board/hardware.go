@@ -485,8 +485,11 @@ var rookHardware = &Hardware{
 	// The mute button sends KEY_POWER (116). Read as KEY_MUTE, or it would
 	// reach the controller as a button this board does not have.
 	KeyCodes: map[uint16]uint16{116: 113},
-	// No LEDRing: the Spot has a screen. Ring states on it are #991's open
-	// design question, so the firmware drives no ring here.
+	// Overlay only, not in the upstream PR: emos/rookdisplay creates this
+	// directory with a FIFO named frame and draws the twelve LEDs at the edge
+	// of the screen. Whether ring states belong on the screen this way is
+	// #991's open design question.
+	LEDRing: I2C{Fallback: "/dev/emring"},
 	// No MuteLEDGPIO: gpio 444 is the kernel's own input on this board
 	// (amz_mute_pin, #991), and the mute LED is lit by the keypad driver.
 	Capture:  PCM{Name: "TLV320AIC3101 Capture"},
