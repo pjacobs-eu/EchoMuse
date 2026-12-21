@@ -93,8 +93,8 @@ The interface text is German and the time zone defaults to Europe/Berlin
 
 ## Controller
 
-The Spot does not find the controller by mDNS reliably here, so it is pinned
-in `/data/local/etc/echomuse/controller.json`:
+On this unit the controller is pinned in
+`/data/local/etc/echomuse/controller.json` rather than left to mDNS:
 
 ```json
 {"endpoints":[{"host":"<controller ip>","port":8767,"tls_port":8770}]}
@@ -114,5 +114,6 @@ A pulsing red or orange ring and dead keys mean no controller link.
 
 ## Credits
 
-EchoMuse and emOS are Wil Bowes's work, MIT licensed. The Spot's unlock rests
-on the kaeru and amonet work referenced in `docs/boards.md`.
+EchoMuse and emOS are Wil Bowes's work, MIT licensed, and so is everything
+added on this branch. The first Spot profile and the hardware findings it
+rests on are in #991.
