@@ -1,0 +1,250 @@
+"""The doebrite emOS update flow, against a simulated device.
+
+em_emos_update_doebrite.run_update is pure async over an `io` contract. This
+drives it against a Device that answers the exact command strings the module
+emits and holds a small in-memory model of the two slots, the boot control
+record and /data. The real build is stubbed through io.offload (it needs a
+kernel, an init and GNU gzip; build_slot_image's composition is covered
+separately), so these tests are about the ORCHESTRATION: what is read, what is
+written, in what order, and that the running slot is never touched.
+"""
+import asyncio
+import base64
+
+import pytest
+
+import em_emos_update_doebrite as d
+from em_emos_update import Refused, OK
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Device:
+    def __init__(self, running="a", ref=b"REFERENCE-IMAGE" * 100,
+                 lk=b"LKDATA" * 1000, slot_a=0x8f, slot_b=0x8e):
+        self.running = running
+        self.slot_a, self.slot_b = slot_a, slot_b
+        self.files = {}
+        if ref is not None:
+            self.files[d.BOOT_REF] = ref
+        self.lk = lk
+        self.slots = {"a": b"", "b": b""}
+        self.reboots = 0
+        self.activated = None
+        self.lk_dump_fails = False
+        self.write_fails = False
+        self.activate_fails = False
+
+    def sh(self, cmd):
+        if cmd == d.status_cmd():
+            return (f"running={self.running} active={self.running} "
+                    f"slot_a={self.slot_a:02x} slot_b={self.slot_b:02x} "
+                    f"record_block=0\n")
+        if cmd == d.dump_lk_cmd():
+            if self.lk_dump_fails:
+                return "em-slot: cannot open lk_a\n"
+            self.files[d.LK_DUMP] = self.lk
+            return f"dumped lk_a {len(self.lk)} bytes\n{OK}\n"
+        if cmd.startswith("busybox stat -c %s "):
+            path = cmd.split()[4]
+            return f"{len(self.files[path])}\n" if path in self.files else "MISSING\n"
+        if cmd.startswith("echo CHUNK_BEGIN;"):
+            # read_chunk_cmd: busybox dd if=PATH bs=1 skip=O count=N
+            parts = cmd.split()
+            path = next(p[3:] for p in parts if p.startswith("if="))
+            skip = int(next(p[5:] for p in parts if p.startswith("skip=")))
+            count = int(next(p[6:] for p in parts if p.startswith("count=")))
+            chunk = self.files.get(path, b"")[skip:skip + count]
+            return "CHUNK_BEGIN\n" + base64.b64encode(chunk).decode() + "\nCHUNK_END\n"
+        if cmd.startswith(f"{d.EMSLOT} write "):
+            slot = cmd.split()[2]
+            assert slot != self.running, "the running slot must never be written"
+            if self.write_fails:
+                return "em-slot: a block did not read back\n"
+            self.slots[slot] = self.files.get(d.NEW_SLOT, b"")
+            return f"slot {slot} holds the image (10 blocks changed)\nidentical\n{OK}\n"
+        if cmd.startswith("echo ") and d.SLOTMARK in cmd and "base64 -d" in cmd:
+            b64 = cmd.split()[1]
+            self.files[d.SLOTMARK] = base64.b64decode(b64)
+            text = self.files[d.SLOTMARK].decode()
+            return f"MARK_BEGIN\n{text}MARK_END\n"
+        if cmd.startswith(f"{d.EMSLOT} activate "):
+            slot = cmd.split()[2]
+            if self.activate_fails:
+                return "em-slot: misc has no erased block\n"
+            self.activated = slot
+            return f"{OK}\n"
+        if d.SLOTMARK in cmd and "rm -f" in cmd:
+            self.files.pop(d.SLOTMARK, None)
+            return f"{OK}\n"
+        if cmd.startswith("busybox rm -f"):
+            for p in (d.NEW_SLOT, d.LK_DUMP):
+                self.files.pop(p, None)
+            return f"{OK}\n"
+        if cmd == d.REBOOT_CMD:
+            self.reboots += 1
+            return ""
+        raise AssertionError(f"unexpected command: {cmd!r}")
+
+
+class IO:
+    def __init__(self, dev, build_info=None, version="0.12-doebrite.9",
+                 relink="same", relink_after_send=None):
+        self.dev = dev
+        self.version = version
+        self._relink = relink
+        self._relink_after_send = relink_after_send or relink
+        self.steps = []
+        self.recorded = None
+        self.sent = {}
+        self.build_info = build_info or {
+            "image": b"UNWRAPPED", "wrapped": b"WRAPPED-IMAGE" * 10,
+            "wrapped_md5": "w", "image_md5": "m", "manifest": {},
+            "version": version, "build_id": "bid",
+        }
+
+    async def sh(self, cmd, timeout):
+        return self.dev.sh(cmd)
+
+    async def send(self, data, dest):
+        self.sent[dest] = data
+        self.dev.files[dest] = data
+        self._relink = self._relink_after_send
+        return ""
+
+    async def payload(self, arch):
+        return (b"INIT-BINARY-supports-trial", {"busybox": b"x"}, self.version)
+
+    async def offload(self, fn, *args):
+        if fn is d.build_slot_image:
+            return self.build_info
+        return fn(*args)
+
+    async def step(self, msg, log=True):
+        self.steps.append(msg)
+
+    async def record(self, version, build):
+        self.recorded = (version, build)
+
+    async def sleep(self, s):
+        pass
+
+    def now(self):
+        return 0.0
+
+    def relink(self):
+        return self._relink
+
+    board = "doebrite"
+
+
+@pytest.fixture(autouse=True)
+def _trial_and_arch(monkeypatch):
+    # Keep the flow tests off the real build/arch/init checks.
+    monkeypatch.setattr(d, "init_supports_trial", lambda b: True)
+    monkeypatch.setattr(d.build, "reference_kernel_arch", lambda ref: "arm")
+    yield
+
+
+def test_an_update_writes_the_inactive_slot_marks_and_reboots():
+    dev = Device(running="a")
+    io = IO(dev)
+    version = run(d.run_update(io))
+    assert version == "0.12-doebrite.9"
+    assert io.sent[d.NEW_SLOT] == io.build_info["wrapped"]
+    assert dev.slots["b"] == io.build_info["wrapped"]      # inactive slot written
+    assert dev.slots["a"] == b""                           # running slot untouched
+    assert dev.activated == "b"
+    assert d.parse_mark(dev.files[d.SLOTMARK].decode())["slot"] == "b"
+    assert dev.reboots == 1
+    assert io.recorded == ("0.12-doebrite.9", "bid")
+
+
+def test_running_b_targets_a():
+    dev = Device(running="b")
+    io = IO(dev)
+    run(d.run_update(io))
+    assert dev.activated == "a" and dev.slots["a"] == io.build_info["wrapped"]
+    assert dev.slots["b"] == b""
+
+
+def test_no_build_reference_is_refused_and_nothing_written():
+    dev = Device(ref=None)
+    io = IO(dev)
+    with pytest.raises(Refused, match="no emOS build reference"):
+        run(d.run_update(io))
+    assert dev.slots == {"a": b"", "b": b""} and dev.reboots == 0
+
+
+def test_unknown_running_slot_is_refused():
+    dev = Device(running="a")
+    io = IO(dev)
+    dev.sh = lambda cmd: "garbage\n" if cmd == d.status_cmd() else Device.sh(dev, cmd)
+    with pytest.raises(Refused, match="which boot slot is running"):
+        run(d.run_update(io))
+    assert dev.reboots == 0
+
+
+def test_an_unreadable_bootloader_is_refused():
+    dev = Device()
+    dev.lk_dump_fails = True
+    io = IO(dev)
+    with pytest.raises(Refused, match="bootloader"):
+        run(d.run_update(io))
+    assert dev.slots == {"a": b"", "b": b""} and dev.reboots == 0
+
+
+def test_a_write_that_does_not_verify_leaves_the_running_slot_and_does_not_reboot():
+    dev = Device(running="a")
+    dev.write_fails = True
+    io = IO(dev)
+    with pytest.raises(Refused, match="did not write"):
+        run(d.run_update(io))
+    assert dev.slots["a"] == b"" and dev.activated is None and dev.reboots == 0
+    assert d.SLOTMARK not in dev.files
+
+
+def test_a_failed_activate_clears_the_mark_and_does_not_reboot():
+    dev = Device(running="a")
+    dev.activate_fails = True
+    io = IO(dev)
+    with pytest.raises(Refused, match="not activated"):
+        run(d.run_update(io))
+    assert dev.activated is None and dev.reboots == 0
+    assert d.SLOTMARK not in dev.files                     # mark rolled back
+    assert dev.slots["b"] == io.build_info["wrapped"]      # slot written, but inert
+
+
+def test_a_reconnect_during_transfer_is_refused():
+    dev = Device(running="a")
+    io = IO(dev, relink_after_send="new")
+    with pytest.raises(Refused, match="reconnected during the transfer"):
+        run(d.run_update(io))
+    assert dev.activated is None and dev.reboots == 0
+
+
+def test_build_slot_image_composes_build_then_wrap(monkeypatch):
+    seen = {}
+
+    def fake_build(reference, init, version, build_id, sbin, part, board):
+        seen["board"] = board
+        seen["part"] = part
+        return {"image": b"ANDROID-IMAGE", "build_id": "bid42"}
+
+    class FakeBC:
+        @staticmethod
+        def wrap_boot_image(image, lk, slot):
+            seen["wrap"] = (image, lk, slot)
+            return b"WRAPPED" + image, {"payload_end": "0x1"}
+
+    monkeypatch.setattr(d.build, "build_emos_image", fake_build)
+    monkeypatch.setattr(d, "_load_bootchain", lambda: FakeBC)
+    out = d.build_slot_image(b"REF", b"LK", b"INIT", "0.12-doebrite.9", "b",
+                             sbin={"busybox": b"x"})
+    assert seen["board"] == "doebrite" and seen["part"] is None
+    assert seen["wrap"] == (b"ANDROID-IMAGE", b"LK", "b")
+    assert out["wrapped"] == b"WRAPPEDANDROID-IMAGE"
+    assert out["image"] == b"ANDROID-IMAGE" and out["build_id"] == "bid42"
+    assert out["version"] == "0.12-doebrite.9"

@@ -1,0 +1,341 @@
+"""emOS update over the network for the Dot 3 with clock (doebrite).
+
+This is the NAND/em-slot counterpart to em_emos_update.py, which updates the
+amonet boards by reading and rewriting mmcblk0p10 with dd. doebrite cannot use
+that path: its boot slots are raw NAND behind Devily0204's LK container, so the
+image is built, wrapped and written with em-slot (emos/doebrite/emslot.c) into
+the slot that is NOT running, A/B.
+
+The flow, like em_emos_update.run_update, is pure async over an `io` contract
+so it is testable without a device (tests/test_emos_doebrite_flow.py). The real
+io is em_emos_ota's; this module decides, it does not touch aiohttp or a socket.
+
+What makes this board different from the amonet path:
+
+  - The build reference is NOT the running slot (that is wrapped, not a plain
+    boot image). It is `/data/emos/boot-ref.img`, the un-wrapped emOS boot
+    image, kept on the device from the install that first built emOS. Absent
+    it, an OTA is refused and the wizard is the way in — we do not reconstruct
+    a reference by un-wrapping a slot, because getting that wrong feeds a bad
+    build straight into a boot slot.
+  - The wrap restores a slice of THIS unit's `lk`, so lk is read off the
+    device each time (em-slot dump) rather than carried.
+  - The way back is the OTHER slot, kept as it was. There is no boot-good.img
+    and no dd restore: a failed trial is the bootloader and init falling back
+    to the slot that is still good (em-slot expire / the bootloader's own
+    attempt count). So this module never writes the running slot.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import re
+from pathlib import Path
+
+import em_emos_build as build
+from em_emos_update import (
+    Refused, UNCHANGED, OK, init_supports_trial, _VERSION_SAFE,
+)
+
+# The bootchain is Devily0204's, under emos/doebrite/bootchain, outside the
+# controller package; load it by path the way emos/build.sh loads this packer
+# from the other direction.
+_BOOTCHAIN = (Path(__file__).resolve().parent.parent
+              / "emos" / "doebrite" / "bootchain" / "bootchain.py")
+
+
+def _load_bootchain():
+    # bootchain imports its FDT helpers as `from . import fdt`, so load it as a
+    # module of a real package whose directory is emos/doebrite/bootchain.
+    import sys
+    pkg_dir = _BOOTCHAIN.parent
+    pkg_name = "em_doebrite_bootchain"
+    if pkg_name not in sys.modules:
+        pkg_spec = importlib.util.spec_from_file_location(
+            pkg_name, pkg_dir / "__init__.py",
+            submodule_search_locations=[str(pkg_dir)])
+        pkg = importlib.util.module_from_spec(pkg_spec)
+        sys.modules[pkg_name] = pkg
+        pkg_spec.loader.exec_module(pkg)
+    mod_name = pkg_name + ".bootchain"
+    if mod_name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(mod_name, _BOOTCHAIN)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[mod_name]
+
+
+# ── Paths on the device ─────────────────────────────────────────────────────
+
+EMOS_DIR = "/data/emos"
+BOOT_REF = f"{EMOS_DIR}/boot-ref.img"       # the un-wrapped build reference
+LK_DUMP = f"{EMOS_DIR}/lk.read"             # where em-slot dump writes lk
+NEW_SLOT = f"{EMOS_DIR}/new-slot.img"       # the wrapped image, before writing
+SLOTMARK = f"{EMOS_DIR}/slot.pending"       # init's trial mark (init.c slot_trial)
+EMSLOT = "/sbin/em-slot"
+BLOCK = 0x40000
+SLOT_BYTES = 0xF40000
+
+
+# ── em-slot on the device: command strings and the parsing of their output ──
+
+def status_cmd() -> str:
+    return f"{EMSLOT} status"
+
+
+def parse_status(out: str) -> dict:
+    """`running=a active=a slot_a=8f slot_b=8e record_block=0` -> a dict.
+
+    running/active are 'a', 'b' or None (unknown); the slot bytes are ints or
+    None. A line that does not parse gives all-None, so nothing downstream
+    mistakes an empty read for a known state."""
+    d = {"running": None, "active": None, "slot_a": None, "slot_b": None}
+    m = re.search(r"running=(\w) active=(\w) slot_a=([0-9a-f]{2}) "
+                  r"slot_b=([0-9a-f]{2})", out or "")
+    if not m:
+        return d
+    run, act, a, b = m.groups()
+    d["running"] = run if run in ("a", "b") else None
+    d["active"] = act if act in ("a", "b") else None
+    d["slot_a"] = int(a, 16)
+    d["slot_b"] = int(b, 16)
+    return d
+
+
+def inactive_slot(status: dict) -> str | None:
+    """The slot to write: the one that is NOT running. None if unknown."""
+    run = status.get("running")
+    if run == "a":
+        return "b"
+    if run == "b":
+        return "a"
+    return None
+
+
+def dump_lk_cmd() -> str:
+    """Read this unit's lk out to a file so it can be fetched. lk_a and lk_b
+    are byte-for-byte identical on this board, so lk_a is enough."""
+    return (f"{EMSLOT} dump lk_a {LK_DUMP} && "
+            f"echo {OK}")
+
+
+def chunks(length: int):
+    off = 0
+    while off < length:
+        n = min(BLOCK * 16, length - off)
+        yield off, n
+        off += n
+
+
+def file_size_cmd(path: str) -> str:
+    return f"busybox stat -c %s {path} 2>/dev/null || echo MISSING"
+
+
+def parse_size(out: str) -> int | None:
+    s = (out or "").strip()
+    if s.isdigit():
+        return int(s)
+    return None
+
+
+def read_chunk_cmd(path: str, skip: int, count: int) -> str:
+    dd = (f"busybox dd if={path} bs=1 skip={int(skip)} count={int(count)} "
+          f"2>/dev/null | busybox base64")
+    return f"echo CHUNK_BEGIN; {dd}; echo CHUNK_END"
+
+
+def parse_chunk(out: str, count: int) -> bytes | None:
+    b64 = _between(out, "CHUNK_BEGIN", "CHUNK_END")
+    if b64 is None:
+        return None
+    try:
+        data = base64.b64decode(b64, validate=False)
+    except Exception:
+        return None
+    return data if len(data) == count else None
+
+
+def write_slot_cmd(slot: str) -> str:
+    return (f"{EMSLOT} write {slot} {NEW_SLOT} && {EMSLOT} verify {slot} "
+            f"{NEW_SLOT} && echo {OK}")
+
+
+def activate_cmd(slot: str) -> str:
+    return f"{EMSLOT} activate {slot} && echo {OK}"
+
+
+def mark_cmd(image_id: str, build_id: str, version: str, slot: str) -> str:
+    rec = f"id={image_id}\nbuild={build_id}\nversion={version}\nslot={slot}\n"
+    b64 = base64.b64encode(rec.encode()).decode()
+    return (f"echo {b64} | busybox base64 -d > {SLOTMARK} && busybox sync && "
+            f"echo MARK_BEGIN; busybox cat {SLOTMARK}; echo MARK_END")
+
+
+def parse_mark(text: str) -> dict:
+    d = {}
+    for line in (text or "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            d[k.strip()] = v.strip()
+    return d
+
+
+def clear_mark_cmd() -> str:
+    return f"busybox rm -f {SLOTMARK}; busybox sync; echo {OK}"
+
+
+def cleanup_cmd() -> str:
+    return f"busybox rm -f {NEW_SLOT} {LK_DUMP}; echo {OK}"
+
+
+REBOOT_CMD = "busybox sync; busybox reboot -f"
+
+
+def _between(out: str, a: str, b: str) -> str | None:
+    if not out:
+        return None
+    i = out.find(a)
+    j = out.find(b, i + len(a)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        return None
+    return out[i + len(a):j].strip()
+
+
+# ── The build: reference + lk + init -> the wrapped slot image ──────────────
+
+def build_slot_image(reference: bytes, lk: bytes, init_binary: bytes,
+                     version: str, slot: str, sbin: dict = None,
+                     build_id: str = "") -> dict:
+    """Build the emOS boot image for `slot` and wrap it for this board's LK.
+
+    The pre-wrap image is returned too (`ref` for the device to keep as the
+    next build's reference). Raises build.BuildError on any build refusal and
+    ValueError on a wrap refusal."""
+    bc = _load_bootchain()
+    info = build.build_emos_image(reference, init_binary, version, build_id,
+                                  sbin, None, "doebrite")
+    image = info["image"]
+    wrapped, manifest = bc.wrap_boot_image(image, lk, slot)
+    return {
+        "image": image,                 # un-wrapped, the next boot-ref
+        "wrapped": wrapped,             # what goes into the slot
+        "wrapped_md5": hashlib.md5(wrapped).hexdigest(),
+        "image_md5": hashlib.md5(image).hexdigest(),
+        "manifest": manifest,
+        "version": version,
+        "build_id": info.get("build_id", build_id),
+    }
+
+
+# ── Reading a file off the device, verified by size ─────────────────────────
+
+async def _read_file(io, path: str, max_len: int) -> bytes | None:
+    """Pull a file off the device over base64, in chunks. None if it is
+    missing, too big, or a chunk did not come back intact."""
+    length = parse_size(await io.sh(file_size_cmd(path), 30.0))
+    if length is None or length == 0 or length > max_len:
+        return None
+    parts = []
+    for off, n in chunks(length):
+        data = parse_chunk(await io.sh(read_chunk_cmd(path, off, n), 90.0), n)
+        if data is None or io.relink() != "same":
+            return None
+        parts.append(data)
+    out = b"".join(parts)
+    return out if len(out) == length else None
+
+
+# ── The update ──────────────────────────────────────────────────────────────
+
+async def run_update(io) -> str:
+    """Update the device `io` is connected to. Returns the version installed;
+    raises Refused with the reason otherwise. Never writes the running slot."""
+    # 1. Which slot runs, which slot takes the image.
+    await io.step("Checking the device")
+    status = parse_status(await io.sh(status_cmd(), 30.0))
+    target = inactive_slot(status)
+    if target is None:
+        raise Refused("could not tell which boot slot is running" + UNCHANGED)
+
+    # 2. The build reference and this unit's lk, off the device.
+    await io.step("Reading the build reference")
+    reference = await _read_file(io, BOOT_REF, 32 * 1024 * 1024)
+    if reference is None:
+        raise Refused(
+            "this Echo has no emOS build reference on it, so an update cannot "
+            "be built without one; reinstall emOS from the wizard" + UNCHANGED)
+    # Dump lk to a file, then read it back.
+    out = await io.sh(dump_lk_cmd(), 60.0)
+    if OK not in (out or ""):
+        raise Refused("could not read this Echo's bootloader to wrap the "
+                      "image against" + UNCHANGED)
+    lk = await _read_file(io, LK_DUMP, 4 * 1024 * 1024)
+    if lk is None:
+        raise Refused("could not read this Echo's bootloader intact"
+                      + UNCHANGED)
+
+    # 3. The payload for this kernel's architecture.
+    arch = build.reference_kernel_arch(reference)
+    init_bin, sbin, version = await io.payload(arch)
+    if not _VERSION_SAFE.fullmatch(version or ""):
+        raise Refused(f"{version!r} is not a usable version string" + UNCHANGED)
+    if not init_supports_trial(init_bin):
+        raise Refused(
+            f"emOS {version}'s init cannot roll a failed update back by "
+            f"itself, so it is not installed over the network" + UNCHANGED)
+
+    # 4. Build for the INACTIVE slot and wrap.
+    await io.step(f"Building emOS {version} for slot {target}")
+    try:
+        info = await io.offload(build_slot_image, reference, lk, init_bin,
+                                version, target, sbin)
+    except (build.BuildError, ValueError) as e:
+        raise Refused(f"{e}" + UNCHANGED)
+    wrapped = info["wrapped"]
+
+    # 5. Push the wrapped image to /data, verified.
+    await io.step(f"Sending the image ({len(wrapped):,} bytes)")
+    why = await io.send(wrapped, NEW_SLOT)
+    if why:
+        await io.sh(cleanup_cmd(), 20.0)
+        raise Refused(f"sending the image failed: {why}" + UNCHANGED)
+    if io.relink() != "same":
+        await io.sh(cleanup_cmd(), 20.0)
+        raise Refused("the device reconnected during the transfer"
+                      + UNCHANGED + "; try again")
+
+    # 6. Write the inactive slot and verify. The running slot is untouched, so
+    # a failure here needs no restore: the device still boots what it boots.
+    await io.step(f"Writing slot {target} — do not unplug the Echo")
+    out = await io.sh(write_slot_cmd(target), 180.0)
+    if OK not in (out or ""):
+        await io.sh(cleanup_cmd(), 20.0)
+        raise Refused("the image did not write to the slot and verify; the "
+                      "running slot is untouched" + UNCHANGED)
+
+    # 7. Mark the trial, then point the bootloader at the new slot.
+    out = await io.sh(mark_cmd(info["image_md5"], info["build_id"], version,
+                               target), 30.0)
+    mark = parse_mark(_between(out, "MARK_BEGIN", "MARK_END") or "")
+    if mark.get("version") != version or mark.get("slot") != target:
+        await io.sh(cleanup_cmd(), 20.0)
+        raise Refused("could not write the trial mark" + UNCHANGED)
+
+    out = await io.sh(activate_cmd(target), 30.0)
+    if OK not in (out or ""):
+        # The slot is written but not selected; clearing the mark leaves the
+        # device exactly as it was, still booting the running slot.
+        await io.sh(clear_mark_cmd(), 20.0)
+        await io.sh(cleanup_cmd(), 20.0)
+        raise Refused("could not select the new slot; it was not activated"
+                      + UNCHANGED)
+
+    # 8. Restart into it. Confirmation is the reconnect handler clearing the
+    # mark; init's slot_trial() then records the slot good, or rolls back to
+    # the other slot after its deadline.
+    await io.step(f"Restarting into emOS {version}")
+    await io.record(version, info["build_id"])
+    await io.sh(REBOOT_CMD, 20.0)
+    return version
