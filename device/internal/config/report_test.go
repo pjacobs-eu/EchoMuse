@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"testing"
 )
 
@@ -21,5 +22,17 @@ func TestRecordReceivedMergesAndHidesThePassword(t *testing.T) {
 	RecordReceived([]byte(`{"consolePassword":""}`))
 	if string(received["consolePassword"]) != `""` {
 		t.Fatalf("a cleared password reads %s", received["consolePassword"])
+	}
+}
+
+// A userspace with no /tmp keeps the report in RAM all the same.
+func TestReportPathFallsBackWhereThereIsNoTmp(t *testing.T) {
+	dir := t.TempDir()
+	if got, want := reportPath(dir, "/dev/echomuse"), filepath.Join(dir, "em-config.json"); got != want {
+		t.Errorf("with a tmp directory: %q, want %q", got, want)
+	}
+	missing := filepath.Join(dir, "none")
+	if got, want := reportPath(missing, "/dev/echomuse"), "/dev/echomuse/em-config.json"; got != want {
+		t.Errorf("without one: %q, want %q", got, want)
 	}
 }

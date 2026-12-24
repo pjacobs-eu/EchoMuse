@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -13,7 +15,18 @@ import (
 // (tools/uat) can check over USB that a dashboard control reached the Echo
 // and took effect, and so a support session can see the same. /tmp is RAM
 // on both userspaces, so a push costs no flash write.
-const ReportPath = "/tmp/em-config.json"
+//
+// The Dot 3 with clock on Fire OS 6 has no /tmp and a read-only root, so
+// there the report goes where start_server.sh puts its logs: /dev/echomuse,
+// on Android's tmpfs.
+var ReportPath = reportPath("/tmp", "/dev/echomuse")
+
+func reportPath(tmp, fallback string) string {
+	if st, err := os.Stat(tmp); err == nil && st.IsDir() {
+		return filepath.Join(tmp, "em-config.json")
+	}
+	return filepath.Join(fallback, "em-config.json")
+}
 
 var (
 	receivedMu sync.Mutex
