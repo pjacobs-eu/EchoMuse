@@ -42,13 +42,25 @@ from em_emos_update import (
 # The bootchain is Devily0204's, under emos/doebrite/bootchain, outside the
 # controller package; load it by path the way emos/build.sh loads this packer
 # from the other direction.
-_BOOTCHAIN = (Path(__file__).resolve().parent.parent
-              / "emos" / "doebrite" / "bootchain" / "bootchain.py")
+def _bootchain_path() -> Path:
+    # The controller image's Docker build context is controller/, which cannot
+    # reach ../emos, so the image carries a byte-identical mirror beside this
+    # module (controller/doebrite_bootchain, kept in step by
+    # tests/test_doebrite_bootchain_mirror.py). Prefer it; fall back to the
+    # canonical emos/doebrite/bootchain when running from a source checkout.
+    here = Path(__file__).resolve().parent
+    local = here / "doebrite_bootchain" / "bootchain.py"
+    if local.exists():
+        return local
+    return here.parent / "emos" / "doebrite" / "bootchain" / "bootchain.py"
+
+
+_BOOTCHAIN = _bootchain_path()
 
 
 def _load_bootchain():
     # bootchain imports its FDT helpers as `from . import fdt`, so load it as a
-    # module of a real package whose directory is emos/doebrite/bootchain.
+    # module of a real package whose directory holds those files.
     import sys
     pkg_dir = _BOOTCHAIN.parent
     pkg_name = "em_doebrite_bootchain"

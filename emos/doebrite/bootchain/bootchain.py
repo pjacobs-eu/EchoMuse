@@ -11,6 +11,7 @@
 """Doebrite bootchain support."""
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import json
@@ -394,34 +395,84 @@ def _patch_dtb(dtb: bytes, cmdline: bytes) -> bytes:
     return bytes(out)
 
 
+# stage2.S loads its four build-time values with `ldr rX, =__NAME__`, so each
+# becomes a little-endian word in the Thumb literal pool. A controller image
+# carries no assembler, so when keystone is absent the pre-assembled template
+# (stage2.tmpl.json, built by gen_template.py) is patched instead: the pool
+# slots sit at fixed offsets whatever the values, and the round-trip is proven
+# byte for byte against keystone in test_bootchain. Both paths run the same
+# size and UART-marker checks below.
+_STAGE2_TEMPLATE = None
+
+
+def _load_stage2_template() -> dict:
+    global _STAGE2_TEMPLATE
+    if _STAGE2_TEMPLATE is None:
+        raw = json.loads((HERE / "stage2.tmpl.json").read_text(encoding="utf-8"))
+        # A stale template is a wrong loader byte in a boot, so refuse one that
+        # was not built from THIS stage2.S or against these load addresses.
+        _require(raw["stage2_s_sha256"]
+                 == hashlib.sha256(STAGE2_SOURCE.read_bytes()).hexdigest(),
+                 "stage2.tmpl.json is stale: stage2.S changed — regenerate it "
+                 "with gen_template.py")
+        _require(int(raw["stage2_va"], 16) == STAGE2_VA
+                 and int(raw["auth_entry_va"], 16) == AUTH_ENTRY_VA,
+                 "stage2.tmpl.json was built against different load addresses — "
+                 "regenerate it with gen_template.py")
+        _STAGE2_TEMPLATE = {
+            "template": base64.b64decode(raw["template_b64"]),
+            "offsets": raw["offsets"],
+            "hook": base64.b64decode(raw["hook_b64"]),
+        }
+    return _STAGE2_TEMPLATE
+
+
+def _stage2_from_template(values: dict) -> bytes:
+    tmpl = _load_stage2_template()
+    out = bytearray(tmpl["template"])
+    for name, occurrences in tmpl["offsets"].items():
+        for off in occurrences:
+            struct.pack_into("<I", out, off, values[name] & MASK32)
+    return bytes(out)
+
+
 def _assemble_stage2(pay_len: int, klen: int, ram_len: int, stg_ramdisk: int) -> bytes:
-    source = STAGE2_SOURCE.read_text(encoding="utf-8")
     values = {
-        "__PAY_LEN__": f"{pay_len:#x}",
-        "__KLEN__": f"{klen:#x}",
-        "__RAM_LEN__": f"{ram_len:#x}",
-        "__STG_RAMDISK__": f"{stg_ramdisk:#x}",
+        "__PAY_LEN__": pay_len,
+        "__KLEN__": klen,
+        "__RAM_LEN__": ram_len,
+        "__STG_RAMDISK__": stg_ramdisk,
     }
-    for marker, value in values.items():
-        _require(source.count(marker) >= 1, f"Stage-2 source must contain {marker}")
-        source = source.replace(marker, value)
-    _require(not re.search(r"__[A-Z_]+__", source), "Unfilled Stage-2 placeholder remains")
-    from keystone import KS_ARCH_ARM, KS_MODE_THUMB, Ks
-    assembler = Ks(KS_ARCH_ARM, KS_MODE_THUMB)
-    encoded, count = assembler.asm(source, STAGE2_VA)
-    _require(count > 0 and len(encoded) > 0, "Stage-2 payload did not assemble")
-    blob = bytes(encoded)
+    try:
+        from keystone import KS_ARCH_ARM, KS_MODE_THUMB, Ks
+    except ImportError:
+        blob = _stage2_from_template(values)
+    else:
+        source = STAGE2_SOURCE.read_text(encoding="utf-8")
+        for marker, value in values.items():
+            _require(source.count(marker) >= 1, f"Stage-2 source must contain {marker}")
+            source = source.replace(marker, f"{value:#x}")
+        _require(not re.search(r"__[A-Z_]+__", source), "Unfilled Stage-2 placeholder remains")
+        encoded, count = Ks(KS_ARCH_ARM, KS_MODE_THUMB).asm(source, STAGE2_VA)
+        _require(count > 0 and len(encoded) > 0, "Stage-2 payload did not assemble")
+        blob = bytes(encoded)
     _require(len(blob) <= NAME_OFFSET - STAGE2_OFFSET, "Stage-2 payload overlaps name field")
     _require(b"M3OK\r\n" in blob and b"M3E%d\r\n" in blob, "Stage-2 UART markers missing")
     return blob
 
 
 def _assemble_hook() -> bytes:
-    from keystone import KS_ARCH_ARM, KS_MODE_THUMB, Ks
-    encoded, count = Ks(KS_ARCH_ARM, KS_MODE_THUMB).asm(
-        f"b.w {STAGE2_VA:#x}", AUTH_ENTRY_VA)
-    _require(count == 1 and len(encoded) == 4, "Auth-entry hook must be exactly 4 bytes")
-    return bytes(encoded)
+    try:
+        from keystone import KS_ARCH_ARM, KS_MODE_THUMB, Ks
+    except ImportError:
+        hook = _load_stage2_template()["hook"]
+    else:
+        encoded, count = Ks(KS_ARCH_ARM, KS_MODE_THUMB).asm(
+            f"b.w {STAGE2_VA:#x}", AUTH_ENTRY_VA)
+        _require(count == 1 and len(encoded) == 4, "Auth-entry hook must be exactly 4 bytes")
+        hook = bytes(encoded)
+    _require(len(hook) == 4, "Auth-entry hook must be exactly 4 bytes")
+    return hook
 
 
 def wrap_boot_image(boot_img: bytes, lk_bytes: bytes, slot: str):

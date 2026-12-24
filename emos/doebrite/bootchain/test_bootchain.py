@@ -346,6 +346,53 @@ class Stage2AndContainerTests(unittest.TestCase):
         self.assertTrue(any("bcb-success /dev/mtd/mtd9 b" in c for c in calls))
 
 
+_TMPL_CASES = [
+    {"__PAY_LEN__": 0x123456, "__KLEN__": 0x23456, "__RAM_LEN__": 0x5678,
+     "__STG_RAMDISK__": 0x45603000},
+    {"__PAY_LEN__": 0xF40000, "__KLEN__": 0x7FE000, "__RAM_LEN__": 0x80000,
+     "__STG_RAMDISK__": 0x45000000},
+    {"__PAY_LEN__": 0x4, "__KLEN__": 0x8, "__RAM_LEN__": 0xC,
+     "__STG_RAMDISK__": 0x45FFFFF0},
+]
+
+
+class Stage2TemplateTests(unittest.TestCase):
+    """The pre-assembled stage-2 template (stage2.tmpl.json) is what a
+    controller image with no assembler uses. It must stay in step with
+    stage2.S and reproduce keystone byte for byte — neither is checked by the
+    keystone-gated tests above, which skip wherever keystone is absent (every
+    deployed controller)."""
+
+    def test_template_path_needs_no_keystone_and_is_current(self):
+        # Loads, and so validates stage2.tmpl.json against THIS stage2.S and
+        # the load addresses — raises if it is stale. Runs without keystone.
+        tmpl = dbc._load_stage2_template()
+        self.assertEqual(len(tmpl["hook"]), 4)
+        for case in _TMPL_CASES:
+            blob = dbc._stage2_from_template(case)
+            self.assertLessEqual(len(blob), dbc.NAME_OFFSET - dbc.STAGE2_OFFSET)
+            self.assertIn(b"M3OK\r\n", blob)
+            self.assertIn(b"M3E%d\r\n", blob)
+        # The value lands at its offset, little-endian.
+        one = dbc._stage2_from_template(_TMPL_CASES[0])
+        off = tmpl["offsets"]["__PAY_LEN__"][0]
+        self.assertEqual(struct.unpack_from("<I", one, off)[0],
+                         _TMPL_CASES[0]["__PAY_LEN__"])
+
+    def test_template_reproduces_keystone_byte_for_byte(self):
+        try:
+            from keystone import KS_ARCH_ARM, KS_MODE_THUMB, Ks
+        except ImportError:
+            self.skipTest("keystone not installed")
+        ks = Ks(KS_ARCH_ARM, KS_MODE_THUMB)
+        for case in _TMPL_CASES:
+            source = dbc.STAGE2_SOURCE.read_text(encoding="utf-8")
+            for marker, value in case.items():
+                source = source.replace(marker, f"{value:#x}")
+            encoded, _ = ks.asm(source, dbc.STAGE2_VA)
+            self.assertEqual(bytes(encoded), dbc._stage2_from_template(case))
+        hook, _ = ks.asm(f"b.w {dbc.STAGE2_VA:#x}", dbc.AUTH_ENTRY_VA)
+        self.assertEqual(bytes(hook), dbc._load_stage2_template()["hook"])
 
 
 if __name__ == "__main__":

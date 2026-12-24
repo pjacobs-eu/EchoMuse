@@ -1999,12 +1999,26 @@ command strings themselves, the level that should have caught it:
   char node made exactly as em-slot's own `open_mtd` does (major 90, minor
   2×number) — so it works whatever em-slot the device runs.
 
-The run also showed two gaps that are not in this code: the controller image
-does not carry `emos/` (the bootchain), and the bootchain assembles its stage-2
-loader with keystone, which the image has no assembler for. Both were bridged
-by hand for the live run (an `/emos` mount; keystone built in the container);
-a shipped fork controller needs the bootchain bundled under `controller/` and
-either keystone in the image or a stage-2 that needs no runtime assembler.
+The run also showed two deployment gaps, bridged by hand for the live run (an
+`/emos` mount; keystone built in the container) and then closed:
+
+- The controller image's Docker build context is `controller/`, which cannot
+  reach `../emos`, so the image never carried the bootchain. It now ships a
+  byte-identical mirror, `controller/doebrite_bootchain/`, COPYd in the
+  Dockerfile and held in step by `tests/test_doebrite_bootchain_mirror.py`;
+  `em_emos_update_doebrite._bootchain_path` prefers the mirror and falls back
+  to the canonical `emos/doebrite/bootchain` for a source checkout.
+- The bootchain assembled its stage-2 loader with keystone, which has no
+  aarch64 wheel and would need a compiler in the image (and an unpinned source
+  download, against the build-downloads rule). stage2.S loads its four
+  build-time values with `ldr rX, =__NAME__`, so each is a little-endian word
+  in the Thumb literal pool at a fixed offset whatever its value. `bootchain.py`
+  now uses keystone when it is importable (dev and CI, where the round-trip is
+  checked) and otherwise patches a committed pre-assembled template
+  (`stage2.tmpl.json`, built by `gen_template.py`), proven byte-for-byte equal
+  to keystone in `test_bootchain.py`. The template records a sha of stage2.S
+  and the load addresses, and `_load_stage2_template` refuses a stale one —
+  a wrong loader byte would otherwise reach a boot silently.
 
 ## Provisioning wizard (`dashboard.jsx`, `_WIZARD_STEPS`)
 

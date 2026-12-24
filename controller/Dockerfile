@@ -129,6 +129,11 @@ ENV EM_CONTROLLER_VERSION=$EM_CONTROLLER_VERSION
 # Every controller module in one layer: one COPY per module reached the
 # builder's 127-layer limit ("max depth exceeded") as em_controller was split.
 COPY em_*.py version.py ./
+# doebrite bootchain: wraps an emOS image for the locked LK during the NAND
+# slot update (em_emos_update_doebrite). A byte-identical mirror of
+# emos/doebrite/bootchain, which this build context (controller/) cannot reach;
+# it carries a pre-assembled stage-2 template so the image needs no assembler.
+COPY doebrite_bootchain/ ./doebrite_bootchain/
 # ESPHome native API subpackage (frame protocol, message registry, vendored protobuf)
 COPY esphome/ ./esphome/
 # Device payloads (start_server.sh etc.) — canonical copies served to devices
