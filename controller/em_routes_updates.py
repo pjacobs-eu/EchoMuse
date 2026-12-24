@@ -13,6 +13,7 @@ import time
 from aiohttp import web
 
 import em_auth as auth
+import em_boards
 import em_db as db
 import em_emos_build
 import em_emos_ota
@@ -309,6 +310,9 @@ async def _post_device_emos_update(request: web.Request) -> web.Response:
     # Refused here as well as greyed out in the panel: this is a plain POST.
     if live.android_userspace:
         return em_http.error("not_emos", "This device is not running emOS", 409)
+    refusal = em_boards.emos_update_refusal(em_state.boards.get(device_id))
+    if refusal:
+        return em_http.error("board_layout", refusal, 409)
     if (em_emos_ota.busy(device_id) or device_id in em_ota.in_progress
             or device_id in em_ota.queued):
         return em_http.error("update_in_progress", "An update is already in progress", 409)
