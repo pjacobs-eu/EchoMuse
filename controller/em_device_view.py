@@ -313,6 +313,10 @@ def merge_device(row, boot: dict | None = None) -> dict:
             row["emos_version"], em_releases.emos_latest_version()),
         "emosOffer":        em_emos_update.offer(
             row["emos_version"], em_releases.emos_latest_version()),
+        # Why the network update is unavailable (slot-update boards only), else
+        # None — see em_emos_ota.emos_update_blocked_reason.
+        "emosUpdateBlockedReason": em_emos_ota.emos_update_blocked_reason(
+            device_id, em_state.boards.get(device_id)),
         "emos_update_in_progress": device_id in em_emos_ota.in_progress,
         "emos_update_queued":      device_id in em_emos_ota.queued,
         "emos_update_stage":       em_emos_ota.stage.get(device_id),

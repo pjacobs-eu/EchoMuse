@@ -336,3 +336,61 @@ def test_settle_that_gets_no_answer_acts_on_nothing():
     sh = SettleShell(answers=False)
     st, verdict = run(d.settle_on_connect(sh))
     assert st == {} and verdict == "none" and sh.ran == []
+
+
+# ── readiness: what gates the dashboard's update button for a NAND board ─────
+
+def test_slot_update_ready_reads_the_settle_probe():
+    assert d.uses_slot_update("doebrite") is True
+    assert d.uses_slot_update("biscuit") is False
+    assert d.uses_slot_update(None) is False
+
+    # No answer, or em-slot reported no slot -> not ready.
+    assert d.slot_update_ready({})[0] is False
+    assert d.slot_update_ready({"running": None, "ref_present": True})[0] is False
+    # em-slot works but no build reference yet -> not ready, says why.
+    ready, why = d.slot_update_ready({"running": "a", "ref_present": False})
+    assert ready is False and "build reference" in why
+    # em-slot works and a reference is present -> ready.
+    assert d.slot_update_ready({"running": "a", "ref_present": True}) == (True, None)
+
+
+def test_the_settle_probe_reports_whether_the_reference_is_present():
+    assert "REF:$(" in d.settle_probe_cmd()           # the probe asks for it
+    assert d.parse_settle("x REF:yes y")["ref_present"] is True
+    assert d.parse_settle("x REF:no y")["ref_present"] is False
+
+
+def test_emos_update_blocked_reason_only_gates_slot_update_boards():
+    import em_emos_ota as ota
+    ota.slot_ready.clear()
+    try:
+        # Not a slot-update board: the mmcblk path is never gated here.
+        assert ota.emos_update_blocked_reason("dev", "biscuit") is None
+        assert ota.emos_update_blocked_reason("dev", None) is None
+        # doebrite, not yet probed: disabled with a checking reason.
+        assert "checking" in ota.emos_update_blocked_reason("dev", "doebrite")
+        # doebrite, ready: not blocked.
+        ota.slot_ready["dev"] = (True, None)
+        assert ota.emos_update_blocked_reason("dev", "doebrite") is None
+        # doebrite, not ready: the stored reason.
+        ota.slot_ready["dev"] = (False, "no em-slot")
+        assert ota.emos_update_blocked_reason("dev", "doebrite") == "no em-slot"
+    finally:
+        ota.slot_ready.clear()
+
+
+def test_record_slot_readiness_stores_only_for_slot_update_boards():
+    import em_emos_ota as ota
+    ota.slot_ready.clear()
+    try:
+        # Not a slot-update board: nothing stored.
+        ota.record_slot_readiness("dev", "biscuit", {"running": "a", "ref_present": True})
+        assert "dev" not in ota.slot_ready
+        # doebrite: the readiness verdict is stored.
+        ota.record_slot_readiness("dev", "doebrite", {"running": "a", "ref_present": True})
+        assert ota.slot_ready["dev"] == (True, None)
+        ota.record_slot_readiness("dev", "doebrite", {"running": None, "ref_present": True})
+        assert ota.slot_ready["dev"][0] is False
+    finally:
+        ota.slot_ready.clear()

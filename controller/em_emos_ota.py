@@ -47,6 +47,34 @@ errors: dict[str, str] = {}
 stage: dict[str, str] = {}
 
 
+# For a slot-update board (doebrite): whether its last connect found it ready
+# to update over the network (em-slot on the image + a build reference on
+# /data), and a reason when not. The network update needs both, neither is
+# known at registration, so this is runtime state the dashboard gates on —
+# the aec_hw_ref/aecRef pattern (root CLAUDE.md, capability negotiation).
+slot_ready: dict[str, tuple[bool, str | None]] = {}
+
+
+def record_slot_readiness(device_id: str, board, st: dict) -> None:
+    """Store, from a connect-time settle probe, whether a slot-update board can
+    update over the network. No-op for every other board."""
+    if em_emos_update_doebrite.uses_slot_update(board):
+        slot_ready[device_id] = em_emos_update_doebrite.slot_update_ready(st)
+
+
+def emos_update_blocked_reason(device_id: str, board) -> str | None:
+    """Why the dashboard's emOS update is not available for this device, or
+    None when it is. Only slot-update boards can be blocked this way; every
+    other board updates from an mmcblk image and is never gated here."""
+    if not em_emos_update_doebrite.uses_slot_update(board):
+        return None
+    entry = slot_ready.get(device_id)
+    if entry is None:
+        return "checking whether this Echo can update over the network"
+    ready, reason = entry
+    return None if ready else reason
+
+
 # An emOS update holds the queue through the reboot and, when the new image
 # fails, through init's whole trial and rollback.
 MAX_HOLD_S = em_emos_update.WATCH_S + 600.0
@@ -234,6 +262,9 @@ async def status_on_connect(live, device_id: str) -> None:
     if not st:
         return
     em_dbwriter.submit(db.set_device_emos, device_id, st["version"], st["build"])
+    # A slot-update board reports in the same probe whether it can update over
+    # the network, for the dashboard to gate on (slot_ready / this device view).
+    record_slot_readiness(device_id, em_state.boards.get(device_id), st)
     if verdict == "confirm":
         await em_events.push_log(device_id, "info", "controller",
                               f"✓ emOS update confirmed: {st['version']}")

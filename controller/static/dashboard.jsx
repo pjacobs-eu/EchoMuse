@@ -2754,8 +2754,7 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
                   thing written, different way back. Only on a device that has
                   said it runs emOS. */}
               {device.baseOs === 'emos' && (() => {
-                const busy = emosBusy || device.emos_update_in_progress || device.emos_update_queued;
-                const avail = !!device.emosUpdateAvailable;
+                const { busy, avail, blocked, disabled } = emosButtonState(device, { emosBusy, pushing });
                 return (
                 <Panel label="emOS">
                   <div style={{ display:'flex', alignItems:'flex-end', justifyContent:'space-between', gap:'var(--space-8)', flexWrap:'wrap' }}>
@@ -2763,8 +2762,9 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
                       <Lcd label="On device" value={_emosLabel(device.emosVersion) || '—'} maxChars={16} color={device.emosOffer === 'current' ? 'var(--lcd-green)' : 'var(--lcd-amber)'}/>
                       <Lcd label="Available" value={_emosLabel(device.emosLatest) || '—'} maxChars={16} color="var(--lcd-dim)"/>
                     </div>
-                    <span style={{ fontFamily:"var(--font-mono)", fontSize:'var(--fs-md)', color: avail ? 'var(--warn)' : device.emosOffer === 'current' ? 'var(--ok)' : 'var(--muted)' }}>
+                    <span style={{ fontFamily:"var(--font-mono)", fontSize:'var(--fs-md)', color: (avail || blocked) ? 'var(--warn)' : device.emosOffer === 'current' ? 'var(--ok)' : 'var(--muted)' }}>
                       {!device.emosVersion ? 'Version not read yet'
+                        : blocked ? blocked
                         : !device.emosLatest ? 'No release info'
                         : avail ? `Update ${_emosLabel(device.emosLatest)} available`
                         : device.emosOffer === 'wizard' ? `${_emosLabel(device.emosLatest)} installs with the wizard`
@@ -2772,10 +2772,11 @@ function Detail({ device, token, onClose, onApprove, isAdmin, globalConfig, onDe
                     </span>
                   </div>
                   <div style={{ display:'flex', alignItems:'center', gap:'var(--space-5)', flexWrap:'wrap', marginTop:'var(--space-8)' }}>
-                    <Pill accent={device.connected && !busy && !pushing && avail}
-                          disabled={!device.connected || busy || pushing || !avail}
+                    <Pill accent={!disabled}
+                          disabled={disabled}
                           onClick={() => doEmosUpdate(null)}>
                       {busy ? 'Updating…' : avail ? `Update to ${_emosLabel(device.emosLatest)}`
+                        : blocked ? 'Unavailable'
                         : device.emosOffer === 'current' ? 'Up to date' : 'No update'}
                     </Pill>
                     <span style={{ fontFamily:"var(--font-mono)", fontSize:'var(--fs-xs)', color:'var(--muted)', lineHeight:1.5, flex:'1 1 220px', minWidth:0 }}>
@@ -3471,6 +3472,21 @@ function _middleEllipsis(text, max, tail) {
 // "emos-v0.9" as "0.9": the panel is already labelled emOS.
 function _emosLabel(v) {
   return v ? String(v).replace(/^emos-v/, '') : '';
+}
+
+// What the emOS panel's Update button should do for a device. The controller
+// decides availability (emosUpdateAvailable) and, for a slot-update board like
+// doebrite, whether the device can update over the network at all
+// (emosUpdateBlockedReason: em-slot and a build reference must be present).
+// A blocked device is never "available" and the button carries the reason —
+// the capability rule's "disabled with the reason" (root CLAUDE.md).
+function emosButtonState(device, opts) {
+  const o = opts || {};
+  const busy = !!(o.emosBusy || device.emos_update_in_progress || device.emos_update_queued);
+  const blocked = device.emosUpdateBlockedReason || null;
+  const avail = !blocked && !!device.emosUpdateAvailable;
+  const disabled = !device.connected || busy || !!o.pushing || !avail;
+  return { busy, blocked, avail, disabled };
 }
 
 function _baseOsLabel(baseOs) {

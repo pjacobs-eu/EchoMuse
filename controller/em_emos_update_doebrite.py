@@ -176,13 +176,15 @@ OS_RELEASE = "/etc/os-release"
 
 def settle_probe_cmd() -> str:
     """One read of everything the reconnect handler needs: the slot record,
-    the running version, the trial mark, and whether a pushed image is still
-    on /data (an update started and did not finish)."""
+    the running version, the trial mark, whether a pushed image is still on
+    /data (an update started and did not finish), and whether the build
+    reference is present (so the dashboard can say why an update is not ready)."""
     return (
         f"echo STATUS_BEGIN; {status_cmd()}; echo STATUS_END; "
         f"echo OSR_BEGIN; busybox cat {OS_RELEASE} 2>/dev/null; echo OSR_END; "
         f"echo MARK_BEGIN; busybox cat {SLOTMARK} 2>/dev/null; echo MARK_END; "
-        f"echo LEFT:$(busybox test -f {NEW_SLOT} && echo yes || echo no)")
+        f"echo LEFT:$(busybox test -f {NEW_SLOT} && echo yes || echo no); "
+        f"echo REF:$(busybox test -f {BOOT_REF} && echo yes || echo no)")
 
 
 def parse_settle(out: str) -> dict:
@@ -199,7 +201,32 @@ def parse_settle(out: str) -> dict:
         "mark": mark,
         "rollback": None,               # this board keeps no rollback record
         "leftover": "LEFT:yes" in (out or ""),
+        "ref_present": "REF:yes" in (out or ""),
     }
+
+
+# The boards whose emOS lives in raw NAND behind the LK container and updates
+# through em-slot rather than an mmcblk image. The dashboard asks this to know
+# whether the network update needs em-slot and a build reference on the device.
+BOARDS = frozenset({"doebrite"})
+
+
+def uses_slot_update(board) -> bool:
+    return board in BOARDS
+
+
+def slot_update_ready(st: dict):
+    """Whether a connected slot-update device can be updated over the network,
+    and a reason when it cannot. From the settle probe, so it costs no extra
+    round trip. em-slot must report a boot slot (so it is on the image and
+    runs) and a build reference must be on /data to build from."""
+    if not st or st.get("running") is None:
+        return False, ("this emOS image's em-slot did not report a boot slot, "
+                       "so it cannot update its boot slots over the network")
+    if not st.get("ref_present"):
+        return False, ("this Echo has no emOS build reference on it yet, so an "
+                       "update cannot be built — reinstall emOS once to seed it")
+    return True, None
 
 
 def mark_cmd(image_id: str, build_id: str, version: str, slot: str) -> str:
