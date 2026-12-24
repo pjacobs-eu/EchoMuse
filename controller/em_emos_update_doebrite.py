@@ -83,7 +83,10 @@ SLOT_BYTES = 0xF40000
 # ── em-slot on the device: command strings and the parsing of their output ──
 
 def status_cmd() -> str:
-    return f"{EMSLOT} status"
+    # The OK sentinel ends the command: _emos_sh waits the whole timeout for a
+    # reply without it, so every standalone command must print it. (The settle
+    # probe runs em-slot status inline and prints OK once, at the very end.)
+    return f"{EMSLOT} status; echo {OK}"
 
 
 def parse_status(out: str) -> dict:
@@ -115,36 +118,62 @@ def inactive_slot(status: dict) -> str | None:
     return None
 
 
+LK_NODE = "/dev/.em-lkread"             # throwaway mtd char node for the read
+
+
 def dump_lk_cmd() -> str:
     """Read this unit's lk out to a file so it can be fetched. lk_a and lk_b
-    are byte-for-byte identical on this board, so lk_a is enough."""
-    return (f"{EMSLOT} dump lk_a {LK_DUMP} && "
-            f"echo {OK}")
+    are byte-for-byte identical on this board, so lk_a is enough.
+
+    emOS keeps no /dev/mtd* nodes and the installed em-slot has no read path, so
+    lk_a is found BY NAME in /proc/mtd and a throwaway char node is made for it
+    exactly as em-slot's own open_mtd does — major 90, minor 2*number (the
+    whole-device mtd char node). The node is removed whether or not the read
+    worked; only a clean read prints OK, so a failure refuses upstream."""
+    num = ("$(busybox grep '\"lk_a\"' /proc/mtd | busybox cut -d: -f1 "
+           "| busybox tr -d 'mtd')")
+    return (f"n={num}; busybox rm -f {LK_DUMP} {LK_NODE}; "
+            f"busybox mknod {LK_NODE} c 90 $((n*2)) && "
+            f"busybox dd if={LK_NODE} of={LK_DUMP} 2>/dev/null; "
+            f"busybox rm -f {LK_NODE}; "
+            f"busybox test -s {LK_DUMP} && echo {OK}")
+
+
+# A read pulls the file one block at a time, each block ONE dd read
+# (bs=READ_BLOCK, count=1) — never bs=1, which is a read() syscall per byte and
+# turns a 9 MB reference into millions of them on the device.
+READ_BLOCK = BLOCK * 2            # 512 KiB per round trip
 
 
 def chunks(length: int):
-    off = 0
+    """Block index, and the bytes expected in that block, covering `length`."""
+    index, off = 0, 0
     while off < length:
-        n = min(BLOCK * 16, length - off)
-        yield off, n
-        off += n
+        yield index, min(READ_BLOCK, length - off)
+        index += 1
+        off += READ_BLOCK
 
 
 def file_size_cmd(path: str) -> str:
-    return f"busybox stat -c %s {path} 2>/dev/null || echo MISSING"
+    return f"busybox stat -c %s {path} 2>/dev/null || echo MISSING; echo {OK}"
 
 
 def parse_size(out: str) -> int | None:
-    s = (out or "").strip()
-    if s.isdigit():
-        return int(s)
+    # The size is the one all-digit line; MISSING and the OK sentinel are not.
+    for line in (out or "").splitlines():
+        s = line.strip()
+        if s.isdigit():
+            return int(s)
     return None
 
 
-def read_chunk_cmd(path: str, skip: int, count: int) -> str:
-    dd = (f"busybox dd if={path} bs=1 skip={int(skip)} count={int(count)} "
+def read_chunk_cmd(path: str, index: int) -> str:
+    # One dd read of a whole block, base64 on the wire. The last block is
+    # short; dd returns the remainder at EOF (one read() of a regular file is
+    # full-length until then), and parse_chunk checks the length.
+    dd = (f"busybox dd if={path} bs={READ_BLOCK} skip={int(index)} count=1 "
           f"2>/dev/null | busybox base64")
-    return f"echo CHUNK_BEGIN; {dd}; echo CHUNK_END"
+    return f"echo CHUNK_BEGIN; {dd}; echo CHUNK_END; echo {OK}"
 
 
 def parse_chunk(out: str, count: int) -> bytes | None:
@@ -179,12 +208,16 @@ def settle_probe_cmd() -> str:
     the running version, the trial mark, whether a pushed image is still on
     /data (an update started and did not finish), and whether the build
     reference is present (so the dashboard can say why an update is not ready)."""
+    # em-slot status runs inline here WITHOUT its own OK — the probe prints the
+    # sentinel once, at the very end, or _emos_sh would stop reading after the
+    # status block and miss the rest.
     return (
-        f"echo STATUS_BEGIN; {status_cmd()}; echo STATUS_END; "
+        f"echo STATUS_BEGIN; {EMSLOT} status; echo STATUS_END; "
         f"echo OSR_BEGIN; busybox cat {OS_RELEASE} 2>/dev/null; echo OSR_END; "
         f"echo MARK_BEGIN; busybox cat {SLOTMARK} 2>/dev/null; echo MARK_END; "
         f"echo LEFT:$(busybox test -f {NEW_SLOT} && echo yes || echo no); "
-        f"echo REF:$(busybox test -f {BOOT_REF} && echo yes || echo no)")
+        f"echo REF:$(busybox test -f {BOOT_REF} && echo yes || echo no); "
+        f"echo {OK}")
 
 
 def parse_settle(out: str) -> dict:
@@ -233,7 +266,8 @@ def mark_cmd(image_id: str, build_id: str, version: str, slot: str) -> str:
     rec = f"id={image_id}\nbuild={build_id}\nversion={version}\nslot={slot}\n"
     b64 = base64.b64encode(rec.encode()).decode()
     return (f"echo {b64} | busybox base64 -d > {SLOTMARK} && busybox sync && "
-            f"echo MARK_BEGIN; busybox cat {SLOTMARK}; echo MARK_END")
+            f"echo MARK_BEGIN; busybox cat {SLOTMARK}; echo MARK_END; "
+            f"echo {OK}")
 
 
 def parse_mark(text: str) -> dict:
@@ -301,8 +335,8 @@ async def _read_file(io, path: str, max_len: int) -> bytes | None:
     if length is None or length == 0 or length > max_len:
         return None
     parts = []
-    for off, n in chunks(length):
-        data = parse_chunk(await io.sh(read_chunk_cmd(path, off, n), 90.0), n)
+    for index, n in chunks(length):
+        data = parse_chunk(await io.sh(read_chunk_cmd(path, index), 120.0), n)
         if data is None or io.relink() != "same":
             return None
         parts.append(data)

@@ -1962,6 +1962,50 @@ checking the release's attestation before use (firmware does not either).
 `POST /api/emos/upload` takes a locally built `emos-payload.zip`, as Local
 Build does for firmware.
 
+### The doebrite slot update, and what its first run against hardware found
+
+doebrite (Echo Dot 3 with clock, MT8167) keeps emOS in raw NAND behind the LK
+container, not on an mmcblk image, so `em_emos_update_doebrite.run_update`
+reads the build reference and this unit's lk off the device, builds the image
+for the INACTIVE slot, writes it with `em-slot` and reboots into it. The
+running slot is never touched: a failed build or write leaves the device
+booting what it booted, and a slot that fails to come up rolls back on init's
+trial deadline. Same `io` contract as amonet's, tested the same way
+(`tests/test_emos_doebrite_flow.py`).
+
+The flow tests drive `run_update` against a fake `io.sh` that answers each
+command string instantly. That is the right shape for testing orchestration,
+but it hides everything about how a command behaves over the real shell plane
+(`em_emos_ota._emos_sh`). Three faults rode straight through the suite to the
+first live run against the 03K9 unit (2026-12-24); each is now pinned on the
+command strings themselves, the level that should have caught it:
+
+- **`_emos_sh` returns when it sees the OK sentinel, else it waits the whole
+  timeout.** Every amonet command ends `echo {OK}`; the doebrite reads, the
+  status probe, the file-size probe and the settle probe did not, so each sat
+  out its full timeout — status 30s, and **every 512 KiB read chunk 120s**, so
+  a 9 MB reference never finished. The fake `io.sh` returns instantly, so the
+  suite saw none of it. Every command helper now prints OK; `mark_cmd` and the
+  settle probe print it LAST, after their own BEGIN/END markers, or `_emos_sh`
+  stops reading before the marker arrives.
+- **A chunk read was `dd bs=1`** — one `read()` syscall per byte, millions of
+  them on the device for a 9 MB file. It reads a whole block per round trip now
+  (`bs=READ_BLOCK`, `count=1`, addressed by block index).
+- **The installed `em-slot` has no read path.** `dump_lk_cmd` fetched lk with
+  `em-slot dump lk_a`, a subcommand only a build THIS update ships understands;
+  the binary already on the device (its usage is status/write/verify/activate/
+  confirm/expire) returned the usage error. emOS keeps no `/dev/mtd*` nodes
+  either. lk_a is now found BY NAME in `/proc/mtd` and read through a throwaway
+  char node made exactly as em-slot's own `open_mtd` does (major 90, minor
+  2×number) — so it works whatever em-slot the device runs.
+
+The run also showed two gaps that are not in this code: the controller image
+does not carry `emos/` (the bootchain), and the bootchain assembles its stage-2
+loader with keystone, which the image has no assembler for. Both were bridged
+by hand for the live run (an `/emos` mount; keystone built in the container);
+a shipped fork controller needs the bootchain bundled under `controller/` and
+either keystone in the image or a stage-2 that needs no runtime assembler.
+
 ## Provisioning wizard (`dashboard.jsx`, `_WIZARD_STEPS`)
 
 The WebUSB/ADB wizard that takes a stock Dot to a fielded device. Four rules,

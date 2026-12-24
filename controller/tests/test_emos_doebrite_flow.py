@@ -51,12 +51,12 @@ class Device:
             path = cmd.split()[4]
             return f"{len(self.files[path])}\n" if path in self.files else "MISSING\n"
         if cmd.startswith("echo CHUNK_BEGIN;"):
-            # read_chunk_cmd: busybox dd if=PATH bs=1 skip=O count=N
+            # read_chunk_cmd: busybox dd if=PATH bs=READ_BLOCK skip=INDEX count=1
             parts = cmd.split()
             path = next(p[3:] for p in parts if p.startswith("if="))
-            skip = int(next(p[5:] for p in parts if p.startswith("skip=")))
-            count = int(next(p[6:] for p in parts if p.startswith("count=")))
-            chunk = self.files.get(path, b"")[skip:skip + count]
+            bs = int(next(p[3:] for p in parts if p.startswith("bs=")))
+            index = int(next(p[5:] for p in parts if p.startswith("skip=")))
+            chunk = self.files.get(path, b"")[index * bs:index * bs + bs]
             return "CHUNK_BEGIN\n" + base64.b64encode(chunk).decode() + "\nCHUNK_END\n"
         if cmd.startswith(f"{d.EMSLOT} write "):
             slot = cmd.split()[2]
@@ -394,3 +394,59 @@ def test_record_slot_readiness_stores_only_for_slot_update_boards():
         assert ota.slot_ready["dev"][0] is False
     finally:
         ota.slot_ready.clear()
+
+
+# ── Command-string contract (what a real run against 03K9 found) ─────────────
+#
+# The flow tests above drive run_update against a fake io.sh that answers
+# instantly, so they cannot see how a command behaves over the real shell
+# plane (em_emos_ota._emos_sh). Three faults got through them to the hardware,
+# each cheap to pin here on the command strings themselves.
+
+# Every command _emos_sh runs must END by printing the OK sentinel, or
+# _emos_sh waits the whole timeout for a reply that never comes (status 30s,
+# every read chunk 120s — a 9 MB reference never finishes). mark_cmd and the
+# settle probe print OK last, AFTER their own BEGIN/END markers.
+def test_every_shell_command_ends_with_the_ok_sentinel():
+    commands = [
+        d.status_cmd(),
+        d.file_size_cmd("/data/emos/x"),
+        d.read_chunk_cmd("/data/emos/x", 0),
+        d.dump_lk_cmd(),
+        d.write_slot_cmd("b"),
+        d.activate_cmd("b"),
+        d.confirm_cmd(),
+        d.clear_mark_cmd(),
+        d.cleanup_cmd(),
+        d.mark_cmd("id", "bid", "0.1", "b"),
+        d.settle_probe_cmd(),
+    ]
+    for cmd in commands:
+        assert f"echo {OK}" in cmd, f"no OK sentinel: {cmd!r}"
+    # Where a command prints its own trailing marker, OK comes after it, so
+    # _emos_sh does not stop reading before the marker arrives.
+    for cmd in (d.mark_cmd("id", "bid", "0.1", "b"), d.settle_probe_cmd()):
+        assert cmd.rstrip().endswith(f"echo {OK}"), f"OK not last: {cmd!r}"
+    assert d.read_chunk_cmd("/x", 0).rstrip().endswith(f"echo {OK}")
+
+
+# A chunk read is ONE dd of a whole block, not bs=1 (a read() per byte — on the
+# device, millions of them for a 9 MB file).
+def test_read_chunk_reads_a_whole_block_not_one_byte():
+    cmd = d.read_chunk_cmd("/data/emos/ref", 3)
+    assert "bs=1 " not in cmd and "bs=1;" not in cmd
+    assert f"bs={d.READ_BLOCK}" in cmd
+    assert "skip=3 count=1" in cmd
+    # The block index addresses whole blocks: chunk n covers [n*BLOCK, +BLOCK).
+    assert list(d.chunks(d.READ_BLOCK + 10)) == [(0, d.READ_BLOCK), (1, 10)]
+
+
+# The installed em-slot has no read path (its usage is status/write/verify/
+# activate/confirm/expire), so lk is read by resolving lk_a BY NAME in
+# /proc/mtd and making a throwaway char node for it — never `em-slot dump`,
+# which only a build this very update ships would understand.
+def test_lk_is_read_by_name_and_not_through_em_slot():
+    cmd = d.dump_lk_cmd()
+    assert f"{d.EMSLOT} dump" not in cmd
+    assert "/proc/mtd" in cmd and '"lk_a"' in cmd
+    assert "mknod" in cmd and "c 90 $((n*2))" in cmd
