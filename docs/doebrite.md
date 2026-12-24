@@ -155,6 +155,11 @@ What Fire OS 6 on this board does differently, each found on 03K9:
   Amazon's WiFi service disables the saved network on an unregistered
   device, and nothing runs DHCP.
 - **Nothing in `/data` is run at boot.**
+- **`/data` is 142 MB.** Stock had 39 MB of it free, and the controller
+  installs the wake word files (20 MB) only where 50 MB stay free. 71 MB
+  were Amazon's downloaded Alexa wake word models in `/data/davs`; with
+  that directory emptied the files installed. Whether Amazon's asset
+  service fills it again has not been watched for long.
 
 ## Updating over the network
 
@@ -183,8 +188,8 @@ binary on the Updates tab.
   at.
 - **No emOS.** emOS's init mounts `mmcblk0` partitions; this board needs UBI
   attach and UBIFS mounts, and a boot image in the installer's wrapped form.
-- **No voice turn has been run.** The wake word files had not been delivered
-  when this was written, and the board has not been in a Home Assistant
+- **No voice turn has been run.** The wake word runs on the board
+  (`listen state: local`), but the board has not been in a Home Assistant
   pipeline.
 - Microphone angles, echo canceller and voicing are the Dot 3's.
 - Bluetooth, the accelerometer (`lis2dw12`, tap to snooze) and the two left
