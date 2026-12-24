@@ -178,6 +178,31 @@ To get builds that know the board, point the controller at a repository
 that publishes them (`github_repo` in the system settings), or upload the
 binary on the Updates tab.
 
+## emOS on NAND (in progress)
+
+`emos/init/init.c` builds for this board with `-DEMOS_DOEBRITE`
+(`EMOS_CFLAGS=-DEMOS_DOEBRITE emos/build.sh ...`, 32-bit init):
+
+- `/system` is the squashfs in the UBI volume `system_a` or `system_b`,
+  whichever one the bootloader made a `ubiblock` device for. `/data` is the
+  UBIFS volume `userdata`. Both are found by volume name
+  (`emos/init/ubicheck.c` is the off-target check).
+- The bootloader puts `ubi.mtd=persist,4096,4,0 ubi.mtd=userdata,4096,20,1
+  ubi.block=1,<slot>` on the kernel's cmdline, so the kernel attaches UBI
+  itself.
+- There is no raw boot trail and no boot image rollback, and init removes
+  every raw MTD node. **Never write `boot_a` or `boot_b` from a running
+  system on a unit with the patched bootchain:** its partition table gives
+  each slot a 64 MB window over a 16 MB slot, so `boot_a` covers `tee2`,
+  `boot_b` and `persist`, and `boot_b` covers `persist` and the first 41 MB
+  of `userdata`. Boot slots are written only from the installer's RAM
+  recovery, which sees the real slot size.
+- To everything init decides by board, this is the donut (WiFi on SDIO,
+  FireOS 6 userspace).
+
+Not run on hardware when this was written. The emOS update from the
+dashboard does not apply to this board.
+
 ## Not done
 
 - **Nothing starts at boot.** It needs one line in the boot image's init

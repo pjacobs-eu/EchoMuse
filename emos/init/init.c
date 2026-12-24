@@ -53,6 +53,18 @@
 #define BOOTDEV   "/dev/block/mmcblk0p9"
 #define DATADEV   "/dev/block/mmcblk0p13"
 #define SYSTEM_PART_DEFAULT 11
+#elif defined(EMOS_DOEBRITE)
+/* The Echo Dot 3 with clock (doebrite) has raw NAND and no eMMC: /system is a
+ * squashfs in a UBI volume and /data a UBIFS, both found by volume name (see
+ * ubi_volume). There is no cache partition to keep a raw trail in and no boot
+ * partition emOS may write: after the bootchain patch the kernel's boot_a and
+ * boot_b windows are 64MB each over 16MB slots, so they run on into tee2,
+ * persist and the start of userdata (read off 03K9, 2026-12-24). Both names
+ * are paths that never exist, so the trail's raw copy and the rollback's
+ * image copy fail at open() and the rollback never has an image to write. */
+#define CACHE     "/dev/block/emos-no-cache"
+#define BOOTDEV   "/dev/block/emos-no-bootdev"
+#define DATADEV   "ubi:userdata"
 #else
 #define CACHE     "/dev/block/mmcblk0p15"
 #define DATADEV   "/dev/block/mmcblk0p16"
@@ -248,6 +260,21 @@ static int mknodes(void)
      * instead of taking the way back with it. */
     unlink("/dev/block/mmcblk0p10");
     unlink("/dev/mmcblk0p10");
+#endif
+#ifdef EMOS_DOEBRITE
+    /* No raw NAND nodes at all. UBI is attached by the kernel from its own
+     * cmdline and needs none, and nothing in emOS has a reason to write flash
+     * beneath it. A full-partition write to boot_b here would run 48MB past
+     * the slot (see BOOTDEV above), so the nodes do not exist. */
+    for (int i = 0; i < 64; i++) {
+        char n[48];
+        snprintf(n, sizeof n, "%s/mtd%d", DEVROOT, i);
+        unlink(n);
+        snprintf(n, sizeof n, "%s/mtd%dro", DEVROOT, i);
+        unlink(n);
+        snprintf(n, sizeof n, "%s/block/mtdblock%d", DEVROOT, i);
+        unlink(n);
+    }
 #endif
     return made;
 }
@@ -1605,6 +1632,77 @@ static const char *serialno(void)
     return buf;
 }
 
+/* Where a NAND board keeps a named UBI volume.
+ *
+ * The doebrite's bootloader puts `ubi.mtd=persist,... ubi.mtd=userdata,...
+ * ubi.block=1,<slot>` on the kernel's cmdline, so by the time init runs the
+ * volumes are attached and the active slot's system volume has a block device.
+ * Volumes are found by the NAME the kernel reports, never by number: the
+ * numbers are the order they were created in at the factory.
+ *
+ * `want` is matched exactly, or as a prefix when it ends in '_' ("system_"
+ * finds system_a or system_b). With `need_block` only a volume that has a
+ * ubiblock device counts, which is how the slot is chosen: the one the
+ * bootloader made a block device for is the one this kernel was booted beside.
+ * Asking the cmdline for a slot suffix instead would be asking a string, and
+ * a stock cmdline carries it twice.
+ *
+ * Returns 0 and fills ubi/vol, or -1. `sys` is "/sys" (a parameter for
+ * ubicheck.c). */
+static int ubi_volume(const char *sys, const char *want, int need_block,
+                      int *ubi, int *vol)
+{
+    char dir[96];
+    int dn = snprintf(dir, sizeof dir, "%s/class/ubi", sys);
+    if (dn < 0 || (size_t)dn >= sizeof dir)
+        return -1;
+    DIR *d = opendir(dir);
+    if (!d)
+        return -1;
+    size_t wl = strlen(want);
+    int prefix = wl > 0 && want[wl - 1] == '_';
+    int found = 0, fu = -1, fv = -1;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        int u, v, end = 0;
+        if (sscanf(de->d_name, "ubi%d_%d%n", &u, &v, &end) != 2 ||
+            de->d_name[end] || u < 0 || v < 0)
+            continue;
+        char p[200], name[64];
+        int pn = snprintf(p, sizeof p, "%s/%s/name", dir, de->d_name);
+        if (pn < 0 || (size_t)pn >= sizeof p)
+            continue;
+        int fd = open(p, O_RDONLY);
+        if (fd < 0)
+            continue;
+        ssize_t n = read(fd, name, sizeof name - 1);
+        close(fd);
+        if (n <= 0)
+            continue;
+        name[n] = 0;
+        name[strcspn(name, "\n")] = 0;
+        if (prefix ? strncmp(name, want, wl) != 0 || strlen(name) != wl + 1
+                   : strcmp(name, want) != 0)
+            continue;
+        if (need_block) {
+            pn = snprintf(p, sizeof p, "%s/block/ubiblock%d_%d", sys, u, v);
+            if (pn < 0 || (size_t)pn >= sizeof p || access(p, F_OK) != 0)
+                continue;
+        }
+        found++;
+        fu = u;
+        fv = v;
+    }
+    closedir(d);
+    /* Two matches is a layout nobody has described; mounting either one
+     * would be a guess. */
+    if (found != 1)
+        return -1;
+    *ubi = fu;
+    *vol = fv;
+    return 0;
+}
+
 /* Which board this is: Amazon's idme product id, the identity the firmware
  * uses too (device/pkg/board), because the device tree reads MT8163 on every
  * product. Matched exactly, with serial_copy's rules for idme's trailing NUL.
@@ -1612,6 +1710,11 @@ static const char *serialno(void)
 #define RADAR_TYPE_ID "A7WXQPH584YP"
 #define DONUT_TYPE_ID "A32DOYMUN6DTXA"
 #define ROOK_TYPE_ID  "A10A33FOX2NUBK"
+/* The Dot 3 with clock. The donut's board with a clock in front and NAND
+ * behind: everything init decides by board (WiFi on SDIO, the vendor
+ * userspace) is the donut's answer, and the storage is a build-time fact
+ * (EMOS_DOEBRITE). */
+#define DOEBRITE_TYPE_ID "A30YDR2MK8HMRV"
 
 enum board { BOARD_BISCUIT, BOARD_RADAR, BOARD_DONUT, BOARD_ROOK };
 
@@ -1625,7 +1728,7 @@ static enum board board_of(const char *raw)
 {
     if (idme_type_is(raw, RADAR_TYPE_ID))
         return BOARD_RADAR;
-    if (idme_type_is(raw, DONUT_TYPE_ID))
+    if (idme_type_is(raw, DONUT_TYPE_ID) || idme_type_is(raw, DOEBRITE_TYPE_ID))
         return BOARD_DONUT;
     if (idme_type_is(raw, ROOK_TYPE_ID))
         return BOARD_ROOK;
@@ -3198,8 +3301,22 @@ int main(int argc, char **argv)
     }
     int sysp = cmdline_system_part(cmdl);
     char sysdev[48];
+#ifdef EMOS_DOEBRITE
+    /* The slot's squashfs, through the block device the bootloader asked the
+     * kernel for. `part` in the stage line is the UBI volume number here, and
+     * -1 when no system volume has a block device. */
+    int su = -1, sv = -1;
+    sysp = -1;
+    snprintf(sysdev, sizeof sysdev, "/dev/block/emos-no-system");
+    if (ubi_volume("/sys", "system_", 1, &su, &sv) == 0) {
+        sysp = sv;
+        snprintf(sysdev, sizeof sysdev, "/dev/block/ubiblock%d_%d", su, sv);
+    }
+    int r = mount(sysdev, "/system", "squashfs", MS_RDONLY, NULL);
+#else
     snprintf(sysdev, sizeof sysdev, "/dev/block/mmcblk0p%d", sysp);
     int r = mount(sysdev, "/system", "ext4", MS_RDONLY, NULL);
+#endif
 
     /* FireOS 6 is SYSTEM-AS-ROOT: the partition's root is the Android root
      * filesystem — init, init.rc, fstab.mt8163, sbin — with the real tree in a
@@ -3263,6 +3380,20 @@ int main(int argc, char **argv)
                                          NULL };
     const char *fsck_bin = first_exec(fscks);
     int fs = -1;
+#ifdef EMOS_DOEBRITE
+    /* UBIFS has no offline checker: it replays its own journal at mount. The
+     * stage keeps its number so the LED count means the same on every board.
+     * noatime as FireOS mounts it; every write here costs NAND. */
+    (void)fsck_bin;
+    note("stage=fsck_data status=%d by=ubifs\n", fs);
+    led_step();                                  /* 3: fsck /data */
+
+    char datadev[32] = DATADEV;
+    int du, dv;
+    if (ubi_volume("/sys", "userdata", 0, &du, &dv) == 0)
+        snprintf(datadev, sizeof datadev, "ubi%d_%d", du, dv);
+    r = mount(datadev, "/data", "ubifs", MS_NOATIME, NULL);
+#else
     if (fsck_bin) {
         char *fsck[] = { (char *)fsck_bin, "-p", DATADEV, NULL };
         fs = run_wait(fsck);
@@ -3271,6 +3402,7 @@ int main(int argc, char **argv)
     led_step();                                  /* 3: fsck /data */
 
     r = mount(DATADEV, "/data", "ext4", 0, NULL);
+#endif
     if (r == 0)
         trail_open();
     note("stage=mount_data rc=%d errno=%d\n", r, r ? errno : 0);
@@ -3571,8 +3703,15 @@ int main(int argc, char **argv)
      * the ramdisk must end below the kernel's log area at 0x44400000, 4MB
      * above where it loads. Not installed on other boards,
      * where the service is logged once as absent and left alone. */
+#ifdef EMOS_DOEBRITE
+    /* The clock behind the doebrite's front: the time on the lp5036's 36
+     * LEDs (emos/doebritedisplay). On /data for the same reason. */
+    static char *display[] = { "/data/local/bin/doebritedisplay", NULL };
+    svc_add("display", display, "/data/local/bin/doebritedisplay", NULL);
+#else
     static char *display[] = { "/data/local/bin/rookdisplay", NULL };
     svc_add("display", display, "/data/local/bin/rookdisplay", NULL);
+#endif
     svc_add("syslogd", syslogd, NULL, NULL);
     svc_add("klogd", klogd, NULL, NULL);
     /* EchoMuse waits for the network stage to finish, and the wait is about

@@ -80,7 +80,7 @@ if [ -x "$CC" ]; then
 else
     echo "building init in the echomuse-compiler image ($CC not found)"
     docker run --rm -v "$HERE":/emos -v "$WORK":/out -w /emos echomuse-compiler \
-        bash -lc "$NDK/$TRIPLE-clang -static -O2 -Wall -o /out/init init/init.c"
+        bash -lc "$NDK/$TRIPLE-clang -static -O2 -Wall $EMOS_CFLAGS -o /out/init init/init.c"
 fi
 
 # The ramdisk is init plus the empty mountpoints it needs. Everything else the
