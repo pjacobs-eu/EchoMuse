@@ -26,6 +26,17 @@ if [ ! -d /tmp ]; then
     mkdir -p $T 2>/dev/null
 fi
 
+# ── Tools the controller calls by name ───────────────────────────────────────
+#
+# The controller's transfers and checks run `busybox` from the PATH. Fire OS
+# 6 on the Dot 3 with clock ships none and /system cannot be written, so a
+# board that brings its own puts it in /data/local/bin, which joins the END
+# of the PATH: nothing the system already has is shadowed.
+case ":$PATH:" in
+    *:/data/local/bin:*) ;;
+    *) export PATH="$PATH:/data/local/bin" ;;
+esac
+
 # ── Wait for echoaudioservice, but only where Android exists ─────────────────
 #
 # This wait is for Amazon's audio service to bring the codec up before we take
