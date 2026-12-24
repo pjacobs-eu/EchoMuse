@@ -368,6 +368,16 @@ async def run_update(io) -> str:
         raise Refused("could not select the new slot; it was not activated"
                       + UNCHANGED)
 
+    # 7b. Keep the build reference current. info["image"] is the un-wrapped
+    # image just built; it carries this device's own kernel and DTBs (the
+    # packer keeps them from the old reference), so it is a valid reference for
+    # the next update regardless of which slot ends up booting. Best effort:
+    # the old reference is still valid, so a failed refresh must not fail the
+    # update. The first reference is seeded at install (docs/doebrite.md).
+    why = await io.send(info["image"], BOOT_REF)
+    if why:
+        await io.step(f"(could not refresh the build reference: {why})")
+
     # 8. Restart into it. Confirmation is the reconnect handler clearing the
     # mark; init's slot_trial() then records the slot good, or rolls back to
     # the other slot after its deadline.

@@ -220,30 +220,50 @@ NAND in memory).
 
 ### Updating emOS over the network
 
-A/B, with the previous emOS as the way back:
+**Irreversible territory: this writes a boot slot. The one guard is that it
+only ever writes the slot that is NOT running, so a bad image leaves the Echo
+booting the slot it already booted — no restore needed, the other slot is the
+way back.** A/B, with the previous emOS as that way back:
 
-1. The image for the slot that is not running is copied to `/data/emos/`.
+1. The image for the slot that is not running is built and copied to
+   `/data/emos/`.
 2. `em-slot write <slot> <image>`, then `em-slot verify`.
 3. `/data/emos/slot.pending` is written, then `em-slot activate <slot>`
    (seven boot attempts, not yet good), then a reboot.
-4. Whoever started the update removes `slot.pending` once the Echo is back.
-   Init then records the slot as good. If the mark is still there after ten
-   minutes, init selects the other slot and reboots.
+4. When the Echo is back, `slot.pending` is removed. Init then records the slot
+   as good. If the mark is still there after ten minutes, init selects the
+   other slot and reboots.
 
 Run on 03K9 by hand over WiFi, 2026-12-24: slot b written and booted from
 slot a; left unconfirmed, it went back to slot a after ten minutes; confirmed,
 it was recorded as good; slot a then updated from slot b the same way.
 
-Not built: the controller does not drive this yet, so the dashboard's emOS
-update still does not apply to this board. Not measured: what the bootloader
-does when an unconfirmed slot runs out of attempts. An image that hangs before
-init is therefore not covered by anything proven. A reboot issued from the
-installer's RAM recovery does not boot the flashed image; a power cycle does.
+**What drives it.** The controller now builds and writes this update itself
+(`controller/em_emos_update_doebrite.py`): `em_emos_ota` routes a doebrite
+device's update to it and every other board stays on the mmcblk/dd path, and
+the reconnect handler settles the trial (removes `slot.pending` on a matching
+boot, reports a rollback otherwise). `em-slot` is built into the emOS image's
+`/sbin` for doebrite alone, carried inside the release bundle.
+
+**The build reference.** An update is built from `/data/emos/boot-ref.img`, the
+un-wrapped Android boot image kept on the device. It carries this unit's own
+kernel and DTBs — which the packer keeps — so only its ramdisk is rebuilt. It
+is seeded at the first install (the first image written to a slot is also
+written un-wrapped to `boot-ref.img`) and refreshed to the freshly-built image
+after each successful update. Without it an update refuses rather than
+un-wrapping a live slot to guess one.
+
+Still open: the dashboard button and the capability that gates it. Not
+measured: what the bootloader does when an unconfirmed slot runs out of
+attempts, so an image that hangs before init is not covered by anything proven.
+A reboot issued from the installer's RAM recovery does not boot the flashed
+image; a power cycle does.
 
 ## Not done
 
-- **The controller cannot update emOS on this board.** The steps above are
-  run by hand.
+- **No dashboard button yet.** The controller has the update path and the
+  reconnect confirmation, but nothing in the UI offers it for this board and no
+  capability gates it. It has not been run end to end against the device.
 - **The installer's container is still needed** to make an image bootable,
   and it cannot be redistributed.
 - **No voice turn has been run.** The wake word runs on the board

@@ -99,6 +99,7 @@ class IO:
         self.steps = []
         self.recorded = None
         self.sent = {}
+        self.fail_send_to = None
         self.build_info = build_info or {
             "image": b"UNWRAPPED", "wrapped": b"WRAPPED-IMAGE" * 10,
             "wrapped_md5": "w", "image_md5": "m", "manifest": {},
@@ -109,6 +110,8 @@ class IO:
         return self.dev.sh(cmd)
 
     async def send(self, data, dest):
+        if dest == self.fail_send_to:
+            return "no space left on device"
         self.sent[dest] = data
         self.dev.files[dest] = data
         self._relink = self._relink_after_send
@@ -160,6 +163,20 @@ def test_an_update_writes_the_inactive_slot_marks_and_reboots():
     assert d.parse_mark(dev.files[d.SLOTMARK].decode())["slot"] == "b"
     assert dev.reboots == 1
     assert io.recorded == ("0.12-doebrite.9", "bid")
+    # The build reference is refreshed to the un-wrapped image just built.
+    assert io.sent[d.BOOT_REF] == io.build_info["image"]
+
+
+def test_a_failed_reference_refresh_does_not_fail_the_update():
+    # The old reference is still valid, so a refresh that cannot be written is
+    # best effort: the update still activates the new slot and reboots.
+    dev = Device(running="a")
+    io = IO(dev)
+    io.fail_send_to = d.BOOT_REF
+    version = run(d.run_update(io))
+    assert version == "0.12-doebrite.9"
+    assert dev.activated == "b" and dev.reboots == 1
+    assert d.BOOT_REF not in io.sent
 
 
 def test_running_b_targets_a():
