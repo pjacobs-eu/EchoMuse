@@ -13,6 +13,19 @@
 MAX_ATTEMPTS=3
 MIN_RUNTIME=15   # seconds below which an exit is treated as a failed start
 
+# ── A RAM-backed directory for the logs ──────────────────────────────────────
+#
+# /tmp, where there is one. The Dot 3 with clock on Fire OS 6 has none and
+# cannot be given one: its root is a read-only squashfs (03K9, 2026-12-24),
+# and a redirect into a missing directory means the server is never started.
+# /dev is a tmpfs on every Android, so the logs go beside the device nodes
+# there. Never /data: server.log is tens of megabytes a day, on raw NAND.
+T=/tmp
+if [ ! -d /tmp ]; then
+    T=/dev/echomuse
+    mkdir -p $T 2>/dev/null
+fi
+
 # ── Wait for echoaudioservice, but only where Android exists ─────────────────
 #
 # This wait is for Amazon's audio service to bring the codec up before we take
@@ -80,7 +93,7 @@ done
 # keep the newest KEEP_LOG bytes in server.log.1 and truncate in place; the
 # server's O_APPEND fd (from >>) just continues writing at the new EOF, so
 # no restart is needed and total log footprint stays bounded at ~5.5MB.
-LOG=/tmp/server.log
+LOG=$T/server.log
 MAX_LOG=5242880    # 5MB
 KEEP_LOG=524288    # 512KB carried into server.log.1
 (
@@ -154,7 +167,7 @@ sup_log "boot slot=$(readlink /data/local/bin/server 2>/dev/null)"
 if [ ! -e /dev/__properties__ ] && grep -q EM_PLATFORM_INIT_V1 /data/local/bin/server 2>/dev/null; then
     # stderr apart: FireOS 5's linker prints warnings there first, and the
     # supervisor log keeps only the first line of the result.
-    /data/local/bin/server platform-init > /tmp/platform-init.log 2>/tmp/platform-init.err &
+    /data/local/bin/server platform-init > $T/platform-init.log 2>$T/platform-init.err &
     PI_PID=$!
     i=0
     while kill -0 $PI_PID 2>/dev/null && [ $i -lt 15 ]; do
@@ -165,7 +178,7 @@ if [ ! -e /dev/__properties__ ] && grep -q EM_PLATFORM_INIT_V1 /data/local/bin/s
     wait $PI_PID
     PI_RC=$?
     PI_OUT=""
-    read PI_OUT < /tmp/platform-init.log 2>/dev/null
+    read PI_OUT < $T/platform-init.log 2>/dev/null
     sup_log "platform-init rc=$PI_RC $PI_OUT"
 fi
 
@@ -194,7 +207,7 @@ attempt=0
 while true; do
     START_TIME=$(date +%s)
 
-    /data/local/bin/server >> /tmp/server.log 2>&1 &
+    /data/local/bin/server >> $T/server.log 2>&1 &
     SERVER_PID=$!
     sup_log "start pid=$SERVER_PID slot=$(readlink /data/local/bin/server 2>/dev/null)"
     wait $SERVER_PID
@@ -211,14 +224,14 @@ while true; do
         # Ran long enough — not a deployment failure.
         # Reset counter and restart (handles operational crashes).
         attempt=0
-        echo "[start_server] Server ran ${RUNTIME}s before exit (code $EXIT_CODE) — restarting" >> /tmp/server.log
+        echo "[start_server] Server ran ${RUNTIME}s before exit (code $EXIT_CODE) — restarting" >> $T/server.log
         sup_log "exit pid=$SERVER_PID code=$EXIT_CODE ran=${RUNTIME}s — restarting"
         sleep 2
         continue
     fi
 
     attempt=$(( attempt + 1 ))
-    echo "[start_server] Fast exit ${attempt}/${MAX_ATTEMPTS}: runtime=${RUNTIME}s exit=$EXIT_CODE" >> /tmp/server.log
+    echo "[start_server] Fast exit ${attempt}/${MAX_ATTEMPTS}: runtime=${RUNTIME}s exit=$EXIT_CODE" >> $T/server.log
     sup_log "fast-exit ${attempt}/${MAX_ATTEMPTS} code=$EXIT_CODE ran=${RUNTIME}s"
 
     if [ $attempt -lt $MAX_ATTEMPTS ]; then
@@ -232,7 +245,7 @@ while true; do
         server_a) FALLBACK=server_b ;;
         server_b) FALLBACK=server_a ;;
         *)
-            echo "[start_server] Unknown slot '$CURRENT' — cannot auto-rollback, giving up" >> /tmp/server.log
+            echo "[start_server] Unknown slot '$CURRENT' — cannot auto-rollback, giving up" >> $T/server.log
             sup_log "giving up — unknown slot '$CURRENT', supervisor exiting"
             exit 1
             ;;
@@ -240,12 +253,12 @@ while true; do
 
     # Verify fallback slot exists and is executable before committing
     if [ ! -x "/data/local/bin/$FALLBACK" ]; then
-        echo "[start_server] Fallback slot $FALLBACK missing or not executable — cannot auto-rollback" >> /tmp/server.log
+        echo "[start_server] Fallback slot $FALLBACK missing or not executable — cannot auto-rollback" >> $T/server.log
         sup_log "giving up — fallback $FALLBACK missing, supervisor exiting"
         exit 1
     fi
 
-    echo "[start_server] Auto-rollback: $CURRENT → $FALLBACK after $MAX_ATTEMPTS failed starts" >> /tmp/server.log
+    echo "[start_server] Auto-rollback: $CURRENT → $FALLBACK after $MAX_ATTEMPTS failed starts" >> $T/server.log
     ln -sf "$FALLBACK" /data/local/bin/server
     sup_log "rollback $CURRENT -> $FALLBACK after $MAX_ATTEMPTS fast exits, supervisor exiting for init to restart it"
 
