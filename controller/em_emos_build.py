@@ -487,9 +487,17 @@ class CmdlineRecipe:
     ramdisk_end: int     # the first address the ramdisk may not reach
 
 
+# The Dot 3 with clock (doebrite) boots through echo-mt8167-installer's
+# container, which replaces `initrd=` with the address it stages the ramdisk at
+# and refuses a cmdline over 512 bytes. Its device tree reserves the console
+# log at 0x44400000 and pstore at 0x44410000 (read off 03K9, 2026-12-24), so
+# no ramoops parameters are added, and the rest of stock's cmdline is for
+# Android's userspace.
 CMDLINE_RECIPES = {
     "donut": CmdlineRecipe(keep=("bootopt=",), limit=199,
                            ramdisk_end=0x44410000),
+    "doebrite": CmdlineRecipe(keep=("bootopt=",), limit=512,
+                              ramdisk_end=0x44400000),
 }
 INITRD_KEY = "initrd="
 
