@@ -4,9 +4,10 @@ The firmware is one binary. At start-up it works out which board it is on,
 looks up where that board's parts are **by name**, and opens what it found.
 Adding a board means describing it in one file; the drivers stay as they are.
 
-Four boards are described: the Echo Dot 2nd gen (`biscuit`), the Echo 2nd
-gen (`radar`), the Echo Dot 3rd gen (`donut`) and the Echo Spot 1st gen
-(`rook`). This page is for anyone trying the firmware on something else.
+Five boards are described: the Echo Dot 2nd gen (`biscuit`), the Echo 2nd
+gen (`radar`), the Echo Dot 3rd gen (`donut`), the Echo Spot 1st gen
+(`rook`) and the Echo Dot 3rd gen with clock (`doebrite`,
+[doebrite.md](doebrite.md)). This page is for anyone trying the firmware on something else.
 
 Related reading: [`porting/README.md`](../porting/README.md) for the scripts
 that profile an unsupported Echo, and
