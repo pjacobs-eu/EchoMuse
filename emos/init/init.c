@@ -1738,7 +1738,16 @@ static enum board board_of(const char *raw)
 static enum board board(void)
 {
     static int known;
+#ifdef EMOS_DOEBRITE
+    /* An image built for the doebrite's NAND runs on nothing else, so with
+     * no idme to read it is still the donut's board and not biscuit: idme
+     * comes from the bootloader's device tree, and a kernel started from
+     * RAM has none (03K9, 2026-12-24: no /proc/idme, and biscuit's WiFi
+     * tools were tried on a board that needs two modules loaded). */
+    static enum board b = BOARD_DONUT;
+#else
     static enum board b;
+#endif
     if (known)
         return b;
     known = 1;
