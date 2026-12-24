@@ -32,6 +32,7 @@ func TestDetectMatchesDeviceTypeExactly(t *testing.T) {
 		"A3S5BH2HU6VAYF":     Biscuit,
 		"A7WXQPH584YP\x00":   Radar,
 		"A32DOYMUN6DTXA\x00": Donut,
+		"A30YDR2MK8HMRV\x00": Doebrite,
 		"A32DOYMUN6DTX":      nil,
 		"A7WXQPH584YPX":      nil,
 		"A3S5BH2HU6VAYFX":    nil,

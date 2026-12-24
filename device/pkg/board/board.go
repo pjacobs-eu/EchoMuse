@@ -66,8 +66,17 @@ var Rook = &Board{
 	Hardware:     rookHardware,
 }
 
+// Doebrite is the Echo Dot 3rd gen with clock (2019): the Dot 3's MT8167
+// main board on SLC NAND, with a seven-segment clock behind the fabric. Its
+// id was read off 03K9 (Fire OS 6.5.7.4, NS65741, 2026-12-24). No Tuning.
+var Doebrite = &Board{
+	ID:           "doebrite",
+	DeviceTypeID: "A30YDR2MK8HMRV",
+	Hardware:     doebriteHardware,
+}
+
 // Known is every board the firmware can identify.
-var Known = []*Board{Biscuit, Radar, Donut, Rook}
+var Known = []*Board{Biscuit, Radar, Donut, Rook, Doebrite}
 
 // Detect returns the board beneath root, or nil when none matches. root is ""
 // on a device and a fixture directory in tests.

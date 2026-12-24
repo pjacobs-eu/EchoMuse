@@ -175,6 +175,48 @@ func TestRookResolvesByNameOnly(t *testing.T) {
 	}
 }
 
+// testdata/doebrite-fireos6 is 03K9 (Fire OS 6.5.7.4, NS65741) on 2026-12-24.
+const doebriteFOS6 = "testdata/doebrite-fireos6"
+
+// The Dot 3 with clock resolves to the donut's numbers by its own names, and
+// the clock's driver is not mistaken for the ring.
+func TestDoebriteResolvesAsTheDot3ItIs(t *testing.T) {
+	b := Detect(doebriteFOS6)
+	if b != Doebrite {
+		t.Fatalf("fixture detected as %v", IDOf(b))
+	}
+	l := Resolve(doebriteFOS6, b)
+	if want := []string{"/dev/input/event3", "/dev/input/event1"}; !reflect.DeepEqual(l.Keys, want) {
+		t.Errorf("keys %q, want %q", l.Keys, want)
+	}
+	// 0-003f is the ring; 0-0030 is the clock's lp5036.
+	if want := filepath.Join(doebriteFOS6, "/sys/bus/i2c/devices/0-003f"); l.LEDRing != want {
+		t.Errorf("led ring %q, want %q", l.LEDRing, want)
+	}
+	if l.Playback == nil || *l.Playback != (PCMAddr{0, 6}) || l.Capture == nil || *l.Capture != (PCMAddr{0, 1}) {
+		t.Errorf("playback %+v, capture %+v, want card 0 devices 6 and 1", l.Playback, l.Capture)
+	}
+	if l.Loopback == nil || *l.Loopback != (PCMAddr{0, 7}) {
+		t.Errorf("loopback %+v, want card 0 device 7", l.Loopback)
+	}
+	if len(l.Problems) != 0 {
+		t.Errorf("problems %q", l.Problems)
+	}
+	if l.MuteLEDGPIO != "" {
+		t.Errorf("mute LED gpio %q on a board whose mute LED is the privacy driver's", l.MuteLEDGPIO)
+	}
+	if l.Mics.NumMics() != 4 || l.Mics.Format != S32LE {
+		t.Errorf("mics %+v", l.Mics)
+	}
+}
+
+// A copy, so that a value measured on one of the two does not move the other.
+func TestDoebriteDoesNotShareTheDonutsDescription(t *testing.T) {
+	if doebriteHardware == donutHardware {
+		t.Fatal("doebrite points at the donut's Hardware")
+	}
+}
+
 // Opening the Dot 3's microphones before its loopback costs it the amplifier
 // until reboot, so a loopback the board states and the kernel does not list
 // leaves it with no microphones, and says so.

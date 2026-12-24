@@ -522,6 +522,24 @@ var rookHardware = &Hardware{
 	},
 }
 
+// doebriteHardware is the Echo Dot 3rd gen with clock, read off 03K9 on rooted
+// Fire OS 6.5.7.4 (NS65741, 2026-12-24). Every name the donut states is there
+// under the same name: both input devices, the ten PCMs, the two
+// tlv320aic3101, the TAS2770, the is31fl3236 ring at 0-003f and the tsl2572.
+// So the description is the donut's, copied rather than shared, for the day
+// a measurement on this board moves one of them.
+//
+// NOT measured on this board: the microphone angles, the canceller's frame
+// and headroom, and the voicing. They are the donut's (41C8), on the
+// strength of the same main board number family and the same parts list.
+//
+// The clock is an lp5036 at 0-0030 that the firmware does not open:
+// emos/doebritedisplay draws on it.
+var doebriteHardware = func() *Hardware {
+	h := *donutHardware
+	return &h
+}()
+
 // Layout is a board's Hardware resolved on the running device: what the
 // bindings open.
 type Layout struct {
