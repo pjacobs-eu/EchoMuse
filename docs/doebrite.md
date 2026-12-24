@@ -256,4 +256,13 @@ installer's RAM recovery does not boot the flashed image; a power cycle does.
 ## Credits
 
 EchoMuse and emOS are Wil Bowes's work, MIT licensed, and so is everything
-added on this branch. Root on this board is Devily0204's installer.
+added on this branch **except** the bootchain. Root on this board is
+Devily0204's installer.
+
+`emos/doebrite/bootchain/` (the LK container that makes an emOS image startable
+on this board, its stage-2 loader, the flattened-devicetree helpers and the
+tests) is **Devily0204's work**, from echo-mt8167-installer. It is included
+with his permission, given to the branch maintainer on 2026-12-24, on the
+condition that he is credited. It is **not** under the project's MIT licence:
+used by permission, credit Devily0204. The exact licence label is still to be
+settled with him before this branch is published.
