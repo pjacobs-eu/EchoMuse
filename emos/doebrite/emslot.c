@@ -518,6 +518,36 @@ int main(int argc, char **argv)
         printf("slot %s holds the image (%d blocks changed)\n", argv[2], changed);
         return 0;
     }
+    /* Read a partition out, for the controller to rebuild an image from the
+     * device's own software (the lk the wrap restores, a boot slot as the
+     * build reference). Read only: it opens O_RDONLY and never erases or
+     * writes. `max` caps it; the default is the whole partition. */
+    if (!strcmp(cmd, "dump") && (argc == 4 || argc == 5)) {
+        uint64_t max = argc == 5 ? strtoull(argv[4], NULL, 0) : SLOT_BYTES;
+        if (open_mtd(argv[2], O_RDONLY, &n, &fd))
+            return 1;
+        if (max > n.size)
+            max = n.size;
+        FILE *out = fopen(argv[3], "wb");
+        unsigned char *blk = malloc(ERASE_BYTES);
+        if (!out || !blk) {
+            say("%s", "cannot open the output or allocate");
+            return 1;
+        }
+        int rc = 0;
+        for (uint64_t off = 0; off < max && !rc; off += ERASE_BYTES) {
+            size_t want = max - off < ERASE_BYTES ? (size_t)(max - off) : ERASE_BYTES;
+            if (n.rd(n.ctx, off, blk, want) || fwrite(blk, 1, want, out) != want)
+                rc = say("%s", "a read did not complete; the dump is short");
+        }
+        free(blk);
+        if (fclose(out))
+            rc = say("%s", "the dump did not flush");
+        if (rc)
+            return 1;
+        printf("dumped %s %llu bytes\n", argv[2], (unsigned long long)max);
+        return 0;
+    }
     if (!strcmp(cmd, "activate") && argc == 3) {
         int slot = slot_index(argv[2]);
         if (slot < 0 || open_mtd("misc", O_RDWR, &n, &fd))
@@ -533,6 +563,7 @@ int main(int argc, char **argv)
     }
     fprintf(stderr,
             "usage: em-slot status | write <a|b> <image> | verify <a|b> <image>\n"
+            "       em-slot dump <partition> <out> [max]\n"
             "       em-slot activate <a|b> | confirm | expire\n");
     return 2;
 }
