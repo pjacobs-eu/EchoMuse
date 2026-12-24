@@ -23,7 +23,24 @@ MODELS = {
     "radar": "Echo Gen 2 (radar)",
     "donut": "Echo Dot Gen 3 (donut)",
     "rook": "Echo Spot Gen 1 (rook)",
+    "doebrite": "Echo Dot Gen 3 with clock (doebrite)",
 }
+
+# Amazon's product id for each board, as the firmware matches it
+# (device/pkg/board/board.go). A firmware build that can identify a board
+# carries its id as a string, which is how build_knows reads a binary.
+TYPE_IDS = {
+    "biscuit": "A3S5BH2HU6VAYF",
+    "radar": "A7WXQPH584YP",
+    "donut": "A32DOYMUN6DTXA",
+    "rook": "A10A33FOX2NUBK",
+    "doebrite": "A30YDR2MK8HMRV",
+}
+
+# Boards whose emOS boot image is not on mmcblk0p10, where the emOS update
+# reads and writes it (em_emos_update.BOOT_DEV). On the Echo Spot p10 is the
+# recovery partition and boot is p9.
+EMOS_OWN_LAYOUT = {"rook"}
 
 # No board reported is firmware from before boards (biscuit only), and
 # "unknown" is a device nothing identified, which runs biscuit's layout.
@@ -42,6 +59,45 @@ def model(board: str | None) -> str:
     # A board newer than this controller still gets its own name rather than
     # biscuit's, which would be a wrong answer about the hardware.
     return MODELS.get(board, f"Echo ({board})")
+
+
+def build_knows(binary: bytes, board: str | None) -> bool | None:
+    """
+    Whether a firmware binary can identify this board. None when that cannot
+    be told: no board reported, or one this controller has no id for.
+
+    Biscuit is always True. Firmware from before boards carries no id and
+    runs biscuit's layout on everything, which is right on a biscuit and
+    nowhere else: on the Dot 3's board that layout exports a GPIO that is the
+    amplifier's clock.
+    """
+    if not known(board):
+        return None
+    if board == "biscuit":
+        return True
+    type_id = TYPE_IDS.get(board)
+    if type_id is None:
+        return None
+    return type_id.encode("ascii") in binary
+
+
+def build_refusal(binary: bytes, board: str | None) -> str | None:
+    """Why this binary must not be installed on this board, or None."""
+    if build_knows(binary, board) is False:
+        return (f"This firmware build does not know the {model(board)} board. "
+                f"It would run the Echo Dot 2's layout on it. Install a build "
+                f"that includes the board: set the release repository to one "
+                f"that publishes it, or upload the binary.")
+    return None
+
+
+def emos_update_refusal(board: str | None) -> str | None:
+    """Why the emOS update must not run on this board, or None."""
+    if board in EMOS_OWN_LAYOUT:
+        return (f"The emOS update is not available for the {model(board)}: "
+                f"its boot image is on another partition than the one the "
+                f"update writes. Update its emOS with a cable.")
+    return None
 
 
 def decode(raw: str | None) -> dict[str, str]:

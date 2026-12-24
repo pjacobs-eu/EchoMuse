@@ -23,6 +23,10 @@ def test_rook_is_its_own_model():
     assert em_boards.model("rook") == "Echo Spot Gen 1 (rook)"
 
 
+def test_doebrite_is_its_own_model():
+    assert em_boards.model("doebrite") == "Echo Dot Gen 3 with clock (doebrite)"
+
+
 def test_a_board_newer_than_the_controller_is_not_called_biscuit():
     assert em_boards.model("crown") == "Echo (crown)"
     assert em_boards.known("crown")
@@ -56,3 +60,88 @@ def test_record_writes_only_when_a_board_changes():
 def test_an_unreadable_store_reads_as_nothing_known():
     for raw in (None, "", "{", "[]", "3", '{"a": 1}'):
         assert em_boards.decode(raw) == {}
+
+
+# ── A firmware build and the board it is for ────────────────────────────────
+
+_BUILD_WITH_ALL = b"\x00".join(i.encode() for i in em_boards.TYPE_IDS.values())
+_BUILD_UPSTREAM = b"junk A3S5BH2HU6VAYF A7WXQPH584YP A32DOYMUN6DTXA junk"
+_BUILD_BEFORE_BOARDS = b"no ids in here at all"
+
+
+def test_type_ids_match_the_firmware():
+    """Every board the firmware in this tree matches has the same id here.
+    The controller may know more: it also serves builds from other trees."""
+    import pathlib
+    import re
+    go = (pathlib.Path(__file__).resolve().parents[2]
+          / "device" / "pkg" / "board" / "board.go").read_text()
+    pairs = dict(re.findall(
+        r'ID:\s+"(\w+)",\s+DeviceTypeID:\s+"(\w+)"', go))
+    assert len(pairs) >= 3
+    assert pairs.items() <= em_boards.TYPE_IDS.items()
+
+
+def test_every_board_with_an_id_has_a_model():
+    assert set(em_boards.TYPE_IDS) == set(em_boards.MODELS)
+
+
+def test_a_build_knows_the_boards_whose_ids_it_carries():
+    for board in em_boards.TYPE_IDS:
+        assert em_boards.build_knows(_BUILD_WITH_ALL, board) is True
+    assert em_boards.build_knows(_BUILD_UPSTREAM, "donut") is True
+    assert em_boards.build_knows(_BUILD_UPSTREAM, "rook") is False
+    assert em_boards.build_knows(_BUILD_UPSTREAM, "doebrite") is False
+
+
+def test_biscuit_takes_any_build():
+    """Firmware from before boards has no ids and is right on a biscuit."""
+    assert em_boards.build_knows(_BUILD_BEFORE_BOARDS, "biscuit") is True
+    assert em_boards.build_refusal(_BUILD_BEFORE_BOARDS, "biscuit") is None
+
+
+def test_what_cannot_be_told_is_not_refused():
+    for board in (None, "", "unknown", "crown"):
+        assert em_boards.build_knows(_BUILD_UPSTREAM, board) is None
+        assert em_boards.build_refusal(_BUILD_UPSTREAM, board) is None
+
+
+def test_a_build_without_the_board_is_refused_by_name():
+    reason = em_boards.build_refusal(_BUILD_UPSTREAM, "doebrite")
+    assert reason and "Echo Dot Gen 3 with clock (doebrite)" in reason
+    assert em_boards.build_refusal(_BUILD_WITH_ALL, "doebrite") is None
+    assert em_boards.build_refusal(_BUILD_BEFORE_BOARDS, "donut")
+
+
+def test_an_id_that_is_a_prefix_of_another_string_still_counts_once_whole():
+    assert em_boards.build_knows(b"A10A33FOX2NUB", "rook") is False
+
+
+def test_emos_update_is_refused_where_p10_is_not_boot():
+    assert "Echo Spot" in em_boards.emos_update_refusal("rook")
+    for board in ("biscuit", "radar", "donut", "doebrite", None, "unknown"):
+        assert em_boards.emos_update_refusal(board) is None
+
+
+def test_the_firmware_gate_runs_before_the_device_is_touched():
+    import _sources
+    fn = _sources.def_source("em_ota._run_update_locked")
+    fetch = fn.index("await _binary_for(device_id, release, binary_override)")
+    assert fetch < fn.index("db.set_firmware_previous")
+    assert fetch < fn.index("em_shell.run(")
+    # Every binary leaves _binary_for through the gate: one return of it,
+    # after the refusal, for a release and an upload alike.
+    helper = _sources.def_source("em_ota._binary_for")
+    gate = helper.index("em_boards.build_refusal(binary, em_state.boards.get(device_id))")
+    assert helper.count("return binary") == 1
+    assert gate < helper.index("return binary")
+    assert helper.index("binary_override") < gate
+    assert helper.index("em_releases.download(") < gate
+
+
+def test_the_emos_route_refuses_before_it_fetches_anything():
+    import _sources
+    fn = _sources.def_source("em_routes_updates._post_device_emos_update")
+    gate = fn.index("em_boards.emos_update_refusal(")
+    assert gate < fn.index("em_releases.fetch_emos(")
+    assert gate < fn.index("_pending_emos_uploads.get(")

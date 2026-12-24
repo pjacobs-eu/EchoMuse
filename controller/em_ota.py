@@ -14,6 +14,7 @@ import asyncio
 import logging
 import time
 
+import em_boards
 import em_db as db
 import em_events
 import em_oww_assets
@@ -195,6 +196,32 @@ async def run_update(device_id: str, release: dict,
         queue.release()
 
 
+async def _binary_for(device_id: str, release: dict,
+                      binary_override: bytes | None) -> bytes | None:
+    """
+    The binary to install, or None with the failure already reported.
+
+    A build that cannot identify this Echo's board runs biscuit's layout on
+    it, so it is refused here, before anything on the device changes, for a
+    release and an upload alike. force does not override it.
+    """
+    if binary_override is not None:
+        binary = binary_override
+        await em_events.push_log(device_id, "info", "controller",
+                              f"Using uploaded binary ({len(binary):,} bytes)")
+    else:
+        binary = await em_releases.download(release["url"], release.get("version", ""))
+        if binary is None:
+            await _update_failed(device_id, em_releases.why_failed(
+                release["url"], "Failed to fetch binary from GitHub"))
+            return None
+    refusal = em_boards.build_refusal(binary, em_state.boards.get(device_id))
+    if refusal:
+        await _update_failed(device_id, refusal)
+        return None
+    return binary
+
+
 async def _run_update_locked(device_id: str, release: dict,
                              binary_override: bytes | None = None) -> None:
     """
@@ -209,17 +236,9 @@ async def _run_update_locked(device_id: str, release: dict,
         await em_events.push_log(device_id, "info", "controller",
                               f"OTA update starting → {version}")
 
-        # Fetch binary
-        if binary_override is not None:
-            binary = binary_override
-            await em_events.push_log(device_id, "info", "controller",
-                                  f"Using uploaded binary ({len(binary):,} bytes)")
-        else:
-            binary = await em_releases.download(release["url"], release.get("version", ""))
-            if binary is None:
-                await _update_failed(device_id, em_releases.why_failed(
-                    release["url"], "Failed to fetch binary from GitHub"))
-                return
+        binary = await _binary_for(device_id, release, binary_override)
+        if binary is None:
+            return
 
         # Record current version as previous before anything changes
         row = await loop.run_in_executor(None, db.get_device, device_id)
