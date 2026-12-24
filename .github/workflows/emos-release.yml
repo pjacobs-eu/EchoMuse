@@ -166,6 +166,32 @@ jobs:
             exit 1
           fi
 
+      # em-slot, doebrite's raw-NAND A/B boot-slot writer (emos/doebrite/emslot.c).
+      # Our own source, built armv7a static like init32 — doebrite's FireOS 6 is
+      # 32-bit and this execs with no dynamic loader. It travels inside the
+      # bundle and the controller installs it into /sbin for doebrite ALONE
+      # (em_emos_ota.SBIN_BY_BOARD); it is doebrite's only raw-NAND writer and
+      # meaningless on any other board. A release cut before it still builds a
+      # working doebrite image — one that simply cannot update itself over the
+      # air until the tool is present (em_emos_ota.select_payload, non-fatal).
+      - name: Compile em-slot (armv7a, static, doebrite)
+        run: |
+          docker run --rm -v "${{ github.workspace }}/emos":/emos -w /emos \
+            echomuse-compiler bash -lc \
+            "/opt/android/ndk/21.4.7075529/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang \
+               -static -O2 -Wall -o build/em-slot doebrite/emslot.c"
+
+      - name: Verify em-slot is static 32-bit ARM
+        # It writes NAND boot slots; a dynamically linked one would stop silently
+        # the moment emOS execs it with no loader, and the device still boots —
+        # so the failure is a self-update that never works, with no symptom.
+        run: |
+          file emos/build/em-slot
+          file emos/build/em-slot | grep -q "32-bit LSB executable, ARM" || {
+            echo "::error::em-slot is not a 32-bit ARM binary"; exit 1; }
+          file emos/build/em-slot | grep -q "statically linked" || {
+            echo "::error::em-slot is not statically linked"; exit 1; }
+
       # emOS's own WiFi userspace. One build for both kernels, unlike the init:
       # these are ordinary processes and a 64-bit kernel runs 32-bit binaries.
       #
@@ -318,7 +344,8 @@ jobs:
             emos/build/wpa/wpa_supplicant emos/build/wpa/wpa_cli \
             emos/build/wpa/em-wifi emos/build/bb/busybox \
             emos/build/e2/e2fsck \
-            emos/build/ts/tinysshd
+            emos/build/ts/tinysshd \
+            emos/build/em-slot
 
       # The off-target checks, against the exact source being published. All
       # of them: each drives a parser or an invariant whose failure is

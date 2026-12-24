@@ -314,6 +314,18 @@ NEEDS_OWN_E2FSCK = {"donut"}
 SBIN_OPTIONAL = ("tinysshd",)
 
 
+# /sbin tools that only one board uses. Ride in that board's image when the
+# release carries them, never required — a release cut before one still builds
+# a working image for that board, it just cannot update itself over the air
+# until the tool is present. Gated by board rather than added to SBIN_ASSETS,
+# which every FireOS 6 image would then demand (stranding every older release),
+# or to SBIN_BOTH_ARCHES, which would put it in every board's image.
+#
+# em-slot is doebrite's raw-NAND A/B writer — the only thing that writes a boot
+# slot there (emos/doebrite/emslot.c) — and is meaningless anywhere else.
+SBIN_BY_BOARD = {"doebrite": ("em-slot",)}
+
+
 # One archive with a manifest of sha256s — see build_payload_bundle.
 PAYLOAD_ASSET = "emos-payload.zip"
 
@@ -417,6 +429,10 @@ def select_payload(files: dict, arch: str, version: str,
     # when missing — a release predating them still builds a FireOS 5 image,
     # exactly as before — except e2fsck on a board with none of its own.
     sbin = {n: files[n] for n in SBIN_BOTH_ARCHES + SBIN_OPTIONAL if n in files}
+    # Board-specific tools (em-slot for doebrite): ride when the release
+    # carries them, never required — a release cut before one still builds a
+    # working image for that board, it just cannot update itself until present.
+    sbin.update({n: files[n] for n in SBIN_BY_BOARD.get(board, ()) if n in files})
     if board in NEEDS_OWN_E2FSCK and "e2fsck" not in files:
         return None, {}, version, em_http.error(
             "no_e2fsck_for_board",

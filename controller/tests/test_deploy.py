@@ -2951,6 +2951,12 @@ def test_the_emos_release_workflow_asserts_what_it_publishes():
         "the release must build the payload bundle"
     for f in ("init32", "wpa_supplicant", "wpa_cli", "em-wifi", "e2/e2fsck"):
         assert f in wf, f"{f} must go into the bundle"
+    # em-slot rides inside the bundle too (doebrite's raw-NAND writer), built
+    # armv7a static like init32 and verified before it is bundled. It is not a
+    # loose asset, so the published set below is unchanged.
+    assert "build/em-slot" in wf, "em-slot must be built and go into the bundle"
+    assert "em-slot is not a 32-bit ARM binary" in wf, \
+        "the release must assert em-slot is a 32-bit ARM binary"
 
     published = set()
     for job in yaml.safe_load(wf)["jobs"].values():

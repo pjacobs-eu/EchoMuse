@@ -333,6 +333,30 @@ def test_tinysshd_rides_in_every_image_when_the_release_has_it(arch, board):
     assert err is None and "tinysshd" not in sbin
 
 
+def test_em_slot_rides_only_in_a_doebrite_image_and_only_when_the_release_has_it():
+    # em-slot is doebrite's raw-NAND A/B writer and meaningless elsewhere, so it
+    # is board-gated. doebrite's FireOS 6 is 32-bit, so arch is "arm".
+    import em_emos_ota as ota
+    base = {"init": new_init("arm64"), "init32": new_init("arm"), "e2fsck": b"E",
+            **{n: n.encode() for n in ota.SBIN_ASSETS}}
+
+    # doebrite, release carries it -> installed.
+    _, sbin, _, err = ota.select_payload(dict(base, **{"em-slot": b"ES"}),
+                                         "arm", "emos-v0.12", "doebrite")
+    assert err is None and sbin.get("em-slot") == b"ES"
+
+    # doebrite, older release without it -> still builds, just without em-slot.
+    _, sbin, _, err = ota.select_payload(base, "arm", "emos-v0.11", "doebrite")
+    assert err is None and "em-slot" not in sbin
+
+    # Any other board never gets it, even when the bundle carries it.
+    for board in (None, "biscuit", "radar", "donut"):
+        arch = "arm64" if board else "arm"
+        _, sbin, _, err = ota.select_payload(dict(base, **{"em-slot": b"ES"}),
+                                             arch, "emos-v0.12", board)
+        assert err is None and "em-slot" not in sbin, board
+
+
 def test_a_donut_payload_without_wifi_tools_is_refused():
     import em_emos_ota as ota
     _, _, _, err = ota.select_payload({"init": new_init("arm64"), "e2fsck": b"E"},
