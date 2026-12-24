@@ -178,41 +178,74 @@ To get builds that know the board, point the controller at a repository
 that publishes them (`github_repo` in the system settings), or upload the
 binary on the Updates tab.
 
-## emOS on NAND (in progress)
+## emOS on NAND
 
-`emos/init/init.c` builds for this board with `-DEMOS_DOEBRITE`
+emOS runs from flash on 03K9 in both boot slots (2026-12-24). The init builds
+for this board with `-DEMOS_DOEBRITE`
 (`EMOS_CFLAGS=-DEMOS_DOEBRITE emos/build.sh ...`, 32-bit init):
 
 - `/system` is the squashfs in the UBI volume `system_a` or `system_b`,
   whichever one the bootloader made a `ubiblock` device for. `/data` is the
   UBIFS volume `userdata`. Both are found by volume name
-  (`emos/init/ubicheck.c` is the off-target check).
+  (`emos/init/ubicheck.c` is the off-target check). Each slot's kernel needs
+  its own system volume's WiFi modules, so neither system volume is changed.
 - The bootloader puts `ubi.mtd=persist,4096,4,0 ubi.mtd=userdata,4096,20,1
   ubi.block=1,<slot>` on the kernel's cmdline, so the kernel attaches UBI
   itself.
-- There is no raw boot trail and no boot image rollback, and init removes
-  every raw MTD node. **Never write `boot_a` or `boot_b` from a running
-  system on a unit with the patched bootchain:** its partition table gives
-  each slot a 64 MB window over a 16 MB slot, so `boot_a` covers `tee2`,
-  `boot_b` and `persist`, and `boot_b` covers `persist` and the first 41 MB
-  of `userdata`. Boot slots are written only from the installer's RAM
-  recovery, which sees the real slot size.
+- The bootloader also appends `skip_initramfs` and a dm-verity root on every
+  normal boot, and keeps only the first 199 bytes of the image's own cmdline.
+  The packer renames the kernel's parameter (`keep_initramfs`,
+  `SKIPS_INITRAMFS`), as for radar and donut. It needs GNU gzip to fit the
+  kernel back into its space; Apple's does not.
 - To everything init decides by board, this is the donut (WiFi on SDIO,
   FireOS 6 userspace).
+- The image still has to be put into the installer's container
+  (`doebrite_bootchain.wrap_boot_image`) before it goes into a slot. That
+  code has no licence and is not in this repository.
 
-Not run on hardware when this was written. The emOS update from the
-dashboard does not apply to this board.
+### The boot slots
+
+The patched partition table gives `boot_a` and `boot_b` a 64 MB window each
+over a slot that is 0xF40000 bytes on the flash: `boot_a`'s window covers
+`tee2`, `boot_b` and `persist`, and `boot_b`'s covers `persist` and the first
+41 MB of `userdata`. Every kernel reports the 64 MB, the installer's recovery
+included. **Never `dd`, `flash_erase` or `nandwrite` a boot partition.** Init
+removes the raw MTD nodes for that reason.
+
+`emos/doebrite/emslot.c` (`/sbin/em-slot`) is the one writer. It stops at
+0xF40000, refuses the running slot, refuses a slot with a bad block, and
+erases, writes and reads back one block at a time. It also keeps the
+bootloader's slot record in `misc` (`emslotcheck.c` runs all of it against a
+NAND in memory).
+
+### Updating emOS over the network
+
+A/B, with the previous emOS as the way back:
+
+1. The image for the slot that is not running is copied to `/data/emos/`.
+2. `em-slot write <slot> <image>`, then `em-slot verify`.
+3. `/data/emos/slot.pending` is written, then `em-slot activate <slot>`
+   (seven boot attempts, not yet good), then a reboot.
+4. Whoever started the update removes `slot.pending` once the Echo is back.
+   Init then records the slot as good. If the mark is still there after ten
+   minutes, init selects the other slot and reboots.
+
+Run on 03K9 by hand over WiFi, 2026-12-24: slot b written and booted from
+slot a; left unconfirmed, it went back to slot a after ten minutes; confirmed,
+it was recorded as good; slot a then updated from slot b the same way.
+
+Not built: the controller does not drive this yet, so the dashboard's emOS
+update still does not apply to this board. Not measured: what the bootloader
+does when an unconfirmed slot runs out of attempts. An image that hangs before
+init is therefore not covered by anything proven. A reboot issued from the
+installer's RAM recovery does not boot the flashed image; a power cycle does.
 
 ## Not done
 
-- **Nothing starts at boot.** It needs one line in the boot image's init
-  scripts that runs `fireos-start.sh`, which means rebuilding and writing
-  `boot_b`.
-- **Amazon's services are still running** beside the firmware. `ledcontroller`
-  and `displayd` are stopped as they reappear; the rest has not been looked
-  at.
-- **No emOS.** emOS's init mounts `mmcblk0` partitions; this board needs UBI
-  attach and UBIFS mounts, and a boot image in the installer's wrapped form.
+- **The controller cannot update emOS on this board.** The steps above are
+  run by hand.
+- **The installer's container is still needed** to make an image bootable,
+  and it cannot be redistributed.
 - **No voice turn has been run.** The wake word runs on the board
   (`listen state: local`), but the board has not been in a Home Assistant
   pipeline.

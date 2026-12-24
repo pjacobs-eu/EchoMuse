@@ -4665,6 +4665,59 @@ static void ssh_main(void)
     }
 }
 
+#ifdef EMOS_DOEBRITE
+/* ── Doebrite: the boot slot on trial ────────────────────────────────────────
+ *
+ * This board updates A/B: the image goes into the slot that is not running
+ * and the bootloader's record in misc is pointed at it with seven attempts
+ * (emos/doebrite/emslot.c). Whoever wrote it leaves SLOTMARK behind and
+ * removes it once the Echo has come back to them. Until then the slot is on
+ * trial:
+ *
+ *   - mark gone            -> the slot is recorded as good (written once; a
+ *                             slot already good costs no flash write)
+ *   - mark still there at
+ *     SLOT_TRIAL_S         -> back to the other slot, if that one is known
+ *                             good, and reboot
+ *
+ * A boot with no mark at all is confirmed after SLOT_SETTLE_S: that is the
+ * first boot after an install over USB, where nobody is waiting to remove
+ * one. The bootloader counts attempts down on every boot of an unconfirmed
+ * slot, warm ones included (7 -> 3 over four boots on 03K9, 2026-12-24), so
+ * leaving a good slot unconfirmed is not an option.
+ *
+ * A kernel that never reaches this code is the bootloader's to handle, and
+ * what it does when the attempts run out has not been measured on this board. */
+#define SLOTMARK      "/data/emos/slot.pending"
+#define SLOT_SETTLE_S 60
+#define SLOT_TRIAL_S  600
+#define SLOT_REBOOT   10            /* em-slot expire: the other slot is selected */
+static int slot_settled;
+
+static void slot_trial(void)
+{
+    if (slot_settled)
+        return;
+    long up = mono_ms() / 1000;
+    int marked = access(SLOTMARK, F_OK) == 0;
+    if (!marked && up > SLOT_SETTLE_S) {
+        char *argv[] = { "/sbin/em-slot", "confirm", NULL };
+        int st = run_wait(argv);
+        slot_settled = 1;
+        note("slot: confirm status=%d\n", st);
+    } else if (marked && up > SLOT_TRIAL_S) {
+        char *argv[] = { "/sbin/em-slot", "expire", NULL };
+        int st = run_wait(argv);
+        slot_settled = 1;
+        note("slot: unconfirmed after %ds, expire status=%d\n", SLOT_TRIAL_S, st);
+        if (WIFEXITED(st) && WEXITSTATUS(st) == SLOT_REBOOT) {
+            unlink(SLOTMARK);
+            do_shutdown();
+        }
+    }
+}
+#endif
+
 static void supervise(void)
 {
     signal(SIGTERM, on_term);
@@ -4673,6 +4726,9 @@ static void supervise(void)
     for (;;) {
         if (want_shutdown)
             do_shutdown();
+#ifdef EMOS_DOEBRITE
+        slot_trial();
+#endif
 
         if (trial_armed && mono_ms() > TRIAL_SECS * 1000L) {
             trial_armed = 0;

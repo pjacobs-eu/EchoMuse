@@ -457,7 +457,9 @@ def _stamp_cmdline_key(cmdline: bytes, key: str, value: str) -> bytes:
 SKIP_INITRAMFS = b"skip_initramfs\0"
 KEEP_INITRAMFS = b"keep_initramfs\0"
 # Boards whose bootloader appends skip_initramfs.
-SKIPS_INITRAMFS = {"radar", "donut"}
+# Doebrite's LK appends it too, with a dm-verity root (read off 03K9's lk_a,
+# 2026-12-24): three images without the rename booted FireOS' init instead.
+SKIPS_INITRAMFS = {"radar", "donut", "doebrite"}
 # Boards whose userspace is FireOS 6 whatever their kernel: the donut runs a
 # 32-bit FireOS 6 on an arm64 kernel, so the kernel's arch, which is all the
 # reference image shows, reads it as FireOS 5 (em_emos_ota.select_payload).
@@ -496,8 +498,9 @@ class CmdlineRecipe:
 CMDLINE_RECIPES = {
     "donut": CmdlineRecipe(keep=("bootopt=",), limit=199,
                            ramdisk_end=0x44410000),
-    "doebrite": CmdlineRecipe(keep=("bootopt=",), limit=512,
-                              ramdisk_end=0x44400000),
+    "doebrite": CmdlineRecipe(keep=("bootopt=", "lowmemorykiller.",
+                                    "buildvariant=", "veritykeyid="),
+                              limit=512, ramdisk_end=0x44400000),
 }
 INITRD_KEY = "initrd="
 
