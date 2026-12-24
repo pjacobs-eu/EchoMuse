@@ -20,6 +20,7 @@ import em_db as db
 import em_dbwriter
 import em_emos_build
 import em_emos_update
+import em_emos_update_doebrite
 import em_events
 import em_http
 import em_ota
@@ -197,9 +198,13 @@ async def _run_update_locked(device_id: str, override: tuple | None) -> None:
     if live is None:
         return await _update_failed(
             device_id, "the device disconnected before the update started")
+    io = _EmosIO(device_id, live, override)
+    # doebrite's boot slots are raw NAND behind the LK container, not an
+    # mmcblk partition; it has its own A/B updater (em_emos_update_doebrite).
+    updater = (em_emos_update_doebrite if io.board == "doebrite"
+               else em_emos_update)
     try:
-        version = await em_emos_update.run_update(
-            _EmosIO(device_id, live, override))
+        version = await updater.run_update(io)
     except em_emos_update.Refused as e:
         return await _update_failed(device_id, str(e))
     errors.pop(device_id, None)
@@ -216,11 +221,16 @@ async def status_on_connect(live, device_id: str) -> None:
     if busy(device_id):
         return
     sh = lambda cmd, timeout: _emos_sh(live, cmd, timeout)
-    st, verdict = await em_emos_update.settle_on_connect(sh)
+    # Same split as the update itself: doebrite settles its NAND A/B trial
+    # from its own slot record and mark, not an mmcblk image.
+    settle = (em_emos_update_doebrite.settle_on_connect
+              if em_state.boards.get(device_id) == "doebrite"
+              else em_emos_update.settle_on_connect)
+    st, verdict = await settle(sh)
     if not st and em_state.devices.get(device_id) is live:
         await asyncio.sleep(em_shell.CONNECT_RETRY_S)      # shell plane not up yet
         if em_state.devices.get(device_id) is live and not busy(device_id):
-            st, verdict = await em_emos_update.settle_on_connect(sh)
+            st, verdict = await settle(sh)
     if not st:
         return
     em_dbwriter.submit(db.set_device_emos, device_id, st["version"], st["build"])

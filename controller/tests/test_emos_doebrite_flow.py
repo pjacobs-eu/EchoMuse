@@ -248,3 +248,74 @@ def test_build_slot_image_composes_build_then_wrap(monkeypatch):
     assert out["wrapped"] == b"WRAPPEDANDROID-IMAGE"
     assert out["image"] == b"ANDROID-IMAGE" and out["build_id"] == "bid42"
     assert out["version"] == "0.12-doebrite.9"
+
+
+# ── settle_on_connect: the trial a reconnect settles ────────────────────────
+
+class SettleShell:
+    """Answers the settle probe from a model, and records what else was run."""
+    def __init__(self, running="b", version="0.12-doebrite.9", build="bid",
+                 mark=None, leftover=False, answers=True):
+        self.running, self.version, self.build = running, version, build
+        self.mark = mark                 # dict or None
+        self.leftover = leftover
+        self.answers = answers
+        self.ran = []
+
+    async def __call__(self, cmd, timeout):
+        if cmd == d.settle_probe_cmd():
+            if not self.answers:
+                return ""
+            mark_txt = ""
+            if self.mark:
+                mark_txt = "".join(f"{k}={v}\n" for k, v in self.mark.items())
+            run = self.running or "?"
+            sa, sb = (0x7f, 0x8e) if run == "a" else (0x8e, 0x7f)
+            return (
+                f"STATUS_BEGIN\nrunning={run} active={run} "
+                f"slot_a={sa:02x} slot_b={sb:02x} record_block=0\nSTATUS_END\n"
+                f'OSR_BEGIN\nID=emos\nVERSION_ID="{self.version}"\n'
+                f'BUILD_ID="{self.build}"\nOSR_END\n'
+                f"MARK_BEGIN\n{mark_txt}MARK_END\n"
+                f"LEFT:{'yes' if self.leftover else 'no'}\n")
+        self.ran.append(cmd)
+        return f"{OK}\n"
+
+
+def test_settle_confirms_when_the_new_slot_and_version_booted():
+    sh = SettleShell(running="b", version="0.12-doebrite.9",
+                     mark={"version": "0.12-doebrite.9", "slot": "b"})
+    st, verdict = run(d.settle_on_connect(sh))
+    assert verdict == "confirm"
+    assert any("confirm" in c for c in sh.ran)          # slot recorded good
+    assert any(d.SLOTMARK in c and "rm -f" in c for c in sh.ran)   # mark cleared
+    assert st["version"] == "0.12-doebrite.9"
+
+
+def test_settle_reports_rollback_when_the_other_slot_came_up():
+    sh = SettleShell(running="a", version="0.12-doebrite.8",
+                     mark={"version": "0.12-doebrite.9", "slot": "b"})
+    st, verdict = run(d.settle_on_connect(sh))
+    assert verdict == "rolled_back"
+    assert not any("em-slot confirm" in c for c in sh.ran)   # never confirm a rollback
+    assert any(d.SLOTMARK in c and "rm -f" in c for c in sh.ran)
+    assert st["rollback"] is None and st["mark"].get("version") == "0.12-doebrite.9"
+
+
+def test_settle_calls_a_leftover_image_incomplete():
+    sh = SettleShell(running="a", mark=None, leftover=True)
+    st, verdict = run(d.settle_on_connect(sh))
+    assert verdict == "incomplete"
+    assert any("rm -f" in c for c in sh.ran)            # cleaned up
+
+
+def test_settle_with_no_mark_and_no_leftover_is_none_and_writes_nothing():
+    sh = SettleShell(running="a", mark=None, leftover=False)
+    st, verdict = run(d.settle_on_connect(sh))
+    assert verdict == "none" and sh.ran == []
+
+
+def test_settle_that_gets_no_answer_acts_on_nothing():
+    sh = SettleShell(answers=False)
+    st, verdict = run(d.settle_on_connect(sh))
+    assert st == {} and verdict == "none" and sh.ran == []

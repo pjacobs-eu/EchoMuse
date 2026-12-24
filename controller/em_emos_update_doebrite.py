@@ -36,6 +36,7 @@ from pathlib import Path
 import em_emos_build as build
 from em_emos_update import (
     Refused, UNCHANGED, OK, init_supports_trial, _VERSION_SAFE,
+    parse_os_release, running_emos,
 )
 
 # The bootchain is Devily0204's, under emos/doebrite/bootchain, outside the
@@ -164,6 +165,41 @@ def write_slot_cmd(slot: str) -> str:
 
 def activate_cmd(slot: str) -> str:
     return f"{EMSLOT} activate {slot} && echo {OK}"
+
+
+def confirm_cmd() -> str:
+    return f"{EMSLOT} confirm && echo {OK}"
+
+
+OS_RELEASE = "/etc/os-release"
+
+
+def settle_probe_cmd() -> str:
+    """One read of everything the reconnect handler needs: the slot record,
+    the running version, the trial mark, and whether a pushed image is still
+    on /data (an update started and did not finish)."""
+    return (
+        f"echo STATUS_BEGIN; {status_cmd()}; echo STATUS_END; "
+        f"echo OSR_BEGIN; busybox cat {OS_RELEASE} 2>/dev/null; echo OSR_END; "
+        f"echo MARK_BEGIN; busybox cat {SLOTMARK} 2>/dev/null; echo MARK_END; "
+        f"echo LEFT:$(busybox test -f {NEW_SLOT} && echo yes || echo no)")
+
+
+def parse_settle(out: str) -> dict:
+    """The settle probe's output. Empty running+version means it did not
+    answer (shell plane not up), so the caller can retry rather than act."""
+    status = parse_status(_between(out, "STATUS_BEGIN", "STATUS_END") or "")
+    osr = parse_os_release(_between(out, "OSR_BEGIN", "OSR_END") or "")
+    version, build = running_emos(osr)
+    mark = parse_mark(_between(out, "MARK_BEGIN", "MARK_END") or "")
+    return {
+        "running": status["running"],
+        "version": version,
+        "build": build,
+        "mark": mark,
+        "rollback": None,               # this board keeps no rollback record
+        "leftover": "LEFT:yes" in (out or ""),
+    }
 
 
 def mark_cmd(image_id: str, build_id: str, version: str, slot: str) -> str:
@@ -339,3 +375,42 @@ async def run_update(io) -> str:
     await io.record(version, info["build_id"])
     await io.sh(REBOOT_CMD, 20.0)
     return version
+
+
+async def settle_on_connect(sh):
+    """A freshly connected doebrite device: record its emOS, and settle a
+    trial mark the update task is no longer around to settle.
+
+    The counterpart to em_emos_update.settle_on_connect. Stateless: the mark
+    names the slot and version it was written for, so "the device booted that,
+    on that slot, and reached us" is decidable from the device alone. Returns
+    (status, verdict) with the same vocabulary the reconnect handler shares:
+    confirm, rolled_back, incomplete, none.
+
+      - mark present, running slot and version match it -> confirm: clear the
+        mark (which lets init record the slot good) and record the slot good
+        directly too, then tidy up.
+      - mark present, they do not match -> the bootloader or init fell back to
+        the other slot: rolled_back. Clear the stale mark and tidy up.
+      - no mark but a pushed image is still on /data -> incomplete. Tidy up.
+      - otherwise none.
+    """
+    st = parse_settle(await sh(settle_probe_cmd(), 30.0))
+    if st["running"] is None and not st["version"]:
+        return {}, "none"
+    mark = st["mark"]
+    if mark:
+        booted = (st["running"] == mark.get("slot")
+                  and st["version"] == mark.get("version"))
+        verdict = "confirm" if booted else "rolled_back"
+    else:
+        verdict = "incomplete" if st["leftover"] else "none"
+
+    if verdict == "confirm":
+        await sh(clear_mark_cmd(), 20.0)
+        await sh(confirm_cmd(), 30.0)
+    elif verdict in ("rolled_back", "incomplete"):
+        await sh(clear_mark_cmd(), 20.0)
+    if verdict != "none":
+        await sh(cleanup_cmd(), 20.0)
+    return st, verdict
