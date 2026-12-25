@@ -174,15 +174,21 @@ jobs:
       # The one tag main publishes, on an index of exactly the two images
       # the build jobs pushed. Both must be present: a single-architecture
       # sha- image would release a controller that does not start on a Pi.
-      - name: Join both architectures under the sha- tag
+      - name: Join both architectures under the sha- and version tags
         id: merge
         run: |
           repo="ghcr.io/${{ github.repository_owner }}/echomuse-controller"
           for a in amd64 arm64; do
             [ -s "/tmp/digests/$a" ] || { echo "::error::no $a digest"; exit 1; }
           done
+          # This fork publishes the version tag from the build itself (upstream
+          # leaves it to controller-release.yml on a controller-v* tag). The
+          # Home Assistant add-on pulls `image:version`, and config.yaml's
+          # version has no leading v, so strip it off meta's.
+          ver="${{ needs.meta.outputs.version }}"; ver="${ver#v}"
           docker buildx imagetools create \
             -t "$repo:${{ needs.meta.outputs.sha }}" \
+            -t "$repo:$ver" \
             "$repo@$(cat /tmp/digests/amd64)" "$repo@$(cat /tmp/digests/arm64)"
           digest="$(docker buildx imagetools inspect "$repo:${{ needs.meta.outputs.sha }}" --format '{{json .Manifest}}' | jq -r .digest)"
           case "$digest" in sha256:*) ;; *) echo "::error::no index digest"; exit 1 ;; esac
