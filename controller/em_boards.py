@@ -38,15 +38,18 @@ TYPE_IDS = {
 }
 
 # Boards whose emOS network update is IMPLEMENTED but not yet verified on
-# physical hardware. The Echo Spot (rook) now resolves its boot to p9 (not the
-# p10 every other amonet board boots from, which on the Spot is TWRP), and its
-# own init unlinks the p10 node under emOS, so neither the controller nor the
-# device's rollback can write the recovery (em_emos_update.boot_dev_for,
-# emos/init/init.c). What has NOT happened is an over-the-network update on a
-# real Spot. The Spot has no A/B boot slot — TWRP on p10 is the only way back —
-# so the first update must be run supervised, with a cable and TWRP ready.
-# Taking a board OUT of this set is the single edit that turns its update on.
-EMOS_OTA_UNVERIFIED = {"rook"}
+# physical hardware. Such a board's update is built and fail-safe but refused
+# here until a supervised first run on real hardware, with a cable and TWRP
+# ready, has confirmed it — putting a board in this set is how a new layout
+# ships dark, and taking it OUT is the single edit that turns its update on.
+#
+# Empty since the Echo Spot (rook) was verified on hardware (02ET, 2026-12-25):
+# a supervised over-the-network update wrote p9 (never the p10 TWRP), the Spot
+# booted the new image, brought up WiFi and re-registered to confirm. rook's
+# boot resolves to p9 and its init unlinks the p10 node under emOS, so neither
+# the controller nor the device's rollback can touch the recovery
+# (em_emos_update.boot_dev_for, emos/init/init.c).
+EMOS_OTA_UNVERIFIED: set[str] = set()
 
 # No board reported is firmware from before boards (biscuit only), and
 # "unknown" is a device nothing identified, which runs biscuit's layout.

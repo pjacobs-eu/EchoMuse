@@ -353,6 +353,19 @@ SBIN_BOTH_ARCHES = ("em-wifi", "e2fsck")
 NEEDS_OWN_E2FSCK = {"donut"}
 
 
+# FireOS 5 boards whose /system carries NONE of the WiFi userspace emOS needs
+# — no busybox (so no udhcpc), no wpa_supplicant, no wpa_cli — so the image
+# must bring emOS's own, exactly as a FireOS 6 image does, even though the
+# kernel is arm64 and the arch test below would otherwise leave them out (the
+# binaries are armv7 and the arm64 kernel runs them, AArch32). The Echo Spot
+# (rook) is one: its FireOS 5 /system has no busybox and no udhcpc (verified on
+# 02ET, 2026-12-25), so without ours in /sbin init finds no DHCP client and the
+# image associates to the AP but never gets an address — rook's first OTA
+# booted exactly that and rolled itself back. biscuit is NOT here: its FireOS 5
+# /system supplicant works and ours in /sbin would displace it fleet-wide.
+NEEDS_OWN_WIFI_USERSPACE = {"rook"}
+
+
 # Ride in both images when the release has them, and are never required: a
 # release cut before them still builds. tinysshd is the SSH server init runs
 # only when the owner turns SSH on for that Echo (init.c ssh_main); nothing
@@ -504,7 +517,8 @@ def select_payload(files: dict, arch: str, version: str,
             f"FireOS has none of its own, so the image would mount /data "
             f"unchecked on every boot. Cut a newer emos-v* tag.", 404)
     if (arch == em_emos_build.ARCH_ARM
-            or board in em_emos_build.FIREOS6_BOARDS):
+            or board in em_emos_build.FIREOS6_BOARDS
+            or board in NEEDS_OWN_WIFI_USERSPACE):
         missing = [n for n in SBIN_ASSETS if n not in files]
         if missing:
             # Fatal: Amazon's supplicant cannot run under emOS, so the image

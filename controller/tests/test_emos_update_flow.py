@@ -318,6 +318,23 @@ def test_the_wifi_tools_follow_the_userspace_not_the_kernel(arch, board, tools):
     assert "e2fsck" in sbin, "init prefers ours on every board"
 
 
+def test_rook_carries_emos_wifi_userspace_despite_fireos5_arm64():
+    # The Echo Spot (rook) is FireOS 5 on an arm64 kernel, so neither the armv7
+    # path nor FIREOS6_BOARDS covered it — yet its /system has no busybox, no
+    # udhcpc and no wpa_supplicant (verified on 02ET, 2026-12-25). Without
+    # emOS's own in /sbin the image associates and never gets an address: rook's
+    # first OTA booted WiFi-dead and rolled back. It must get the tools like a
+    # FireOS 6 image does.
+    import em_emos_ota as ota
+    files = {"init": new_init("arm64"),
+             "init-rook": new_init("arm64", eb._BOARD_INIT_MARKER["rook"]),
+             "e2fsck": b"E", **{n: n.encode() for n in ota.SBIN_ASSETS}}
+    _, sbin, _, err = ota.select_payload(files, "arm64", "emos-v0.13", "rook")
+    assert err is None
+    for n in ("busybox", "wpa_supplicant", "wpa_cli"):
+        assert n in sbin, f"rook needs /sbin/{n}: its FireOS 5 /system has none"
+
+
 @pytest.mark.parametrize("arch,board", [
     ("arm", None), ("arm64", "donut"), ("arm64", "biscuit"), ("arm64", None),
 ])

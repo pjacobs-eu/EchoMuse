@@ -2064,6 +2064,49 @@ that set is the single edit that turns it on. The refusal that stood before
 ("boot image on another partition … update with a cable") is gone: the layout
 is handled now; what is left is the hardware verification.
 
+### The first supervised rook run: p9 wrote and booted, but the image had no WiFi userspace (2026-12-25, hardware G070RQ…02ET)
+
+The write path proved out end to end on the physical Spot — board resolved to
+`rook`, init-rook (aarch64) built, p9 written and byte-verified, the Spot booted
+`emos-v0.13`, p10/TWRP never touched. It then rolled back, because the image
+never got a network address to confirm with.
+
+Cause: `select_payload` installed emOS's own WiFi userspace (`SBIN_ASSETS`:
+busybox→udhcpc, wpa_supplicant, wpa_cli) only for an armv7 kernel or a
+`FIREOS6_BOARDS` member. rook is neither — FireOS 5 on an arm64 kernel — so it
+got none, and unlike biscuit its FireOS 5 `/system` carries none either (no
+busybox, no udhcpc, no wpa_supplicant; read off 02ET). init found no DHCP client
+and the Spot associated to the AP but never got an address. The binaries are
+armv7 and rook's arm64 kernel runs them (AArch32) — rook-0.3's own working
+`/sbin/busybox` is armv7 — so the existing bundle is enough; what was wrong was
+leaving them out. `NEEDS_OWN_WIFI_USERSPACE = {"rook"}` now adds rook to that
+branch, with a test at `select_payload`
+(`test_rook_carries_emos_wifi_userspace_despite_fireos5_arm64`). The gate stays
+on until a clean supervised run confirms.
+
+Two earlier guesses were wrong and are recorded so they are not made again: the
+aux tools are **not** the wrong architecture for rook (arm64 runs armv7), and
+boot-good.img was **not** un-staged (run_update step 3 stages it and refuses
+otherwise). The auto-rollback's own health on rook is unconfirmed: the operator's
+manual recovery (restoring the known-good image and clearing the trial mark)
+raced init's rollback, so which one brought the Spot back cannot be told apart
+from here. It is to be validated on its own, not patched on a guess.
+
+The re-run with the fix confirmed, same session: the image came up 9.75 MB (the
+WiFi userspace now in it, against 8.24 MB without), the Spot booted emos-v0.13,
+brought up WiFi (DHCP through /sbin/busybox→udhcpc, got an address),
+re-registered, and the controller marked the update confirmed; boot-good.img was
+then promoted to the new image. With that one supervised hardware-verified run
+done, rook came out of EMOS_OTA_UNVERIFIED (now empty), which turns its
+over-the-network update on.
+
+The auto-rollback was then validated off-target: trialcheck.c (which drives
+init.c's real trial/rollback functions) passes, and both promote_good() calls
+are guarded by !trial_pending() (init.c), so a trial boot never overwrites
+boot-good.img — it is promoted only once the controller has removed the mark.
+So the first run's "boot-good.img absent" was the operator's mid-trial recovery
+racing init, not a code fault. TWRP on p10 stays the backstop regardless.
+
 ## Provisioning wizard (`dashboard.jsx`, `_WIZARD_STEPS`)
 
 The WebUSB/ADB wizard that takes a stock Dot to a fielded device. Four rules,
