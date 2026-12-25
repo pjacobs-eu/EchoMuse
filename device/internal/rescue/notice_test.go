@@ -55,13 +55,13 @@ func TestUpsampleFactorOneIsIdentity(t *testing.T) {
 func TestNoticeDecodesTheEmbeddedAssetAt48k(t *testing.T) {
 	// The embedded notice is real; prove it decodes to a non-trivial length at
 	// the speaker's rate (three samples out per embedded sample).
-	out := notice(48000)
+	out := Notice(48000)
 	in := len(noticePCM) / 2
 	if in == 0 {
 		t.Fatal("embedded notice is empty")
 	}
 	if len(out) != in*3 {
-		t.Fatalf("notice(48000) = %d samples, want %d (3x the embedded %d)", len(out), in*3, in)
+		t.Fatalf("Notice(48000) = %d samples, want %d (3x the embedded %d)", len(out), in*3, in)
 	}
 	// Every sample must be in range, or PlayCue would clip.
 	for _, s := range out {

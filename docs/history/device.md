@@ -2225,3 +2225,49 @@ The record is `<iterations>:<salt hex>:<hash hex>`, already hashed by the
 controller — no plaintext passes through the firmware. The rest of the design,
 including why hashing is worth it when deleting the file defeats it, is in
 `controller/CLAUDE.md`.
+
+## Rescue mode (2026-12-25)
+
+Hold **both volume buttons together ~10s** → the ring turns red, a TTS notice
+plays, the device joins WiFi `rescue`/`rescue` transiently and brings up a
+password SSH (root / `rescue`) on port 22. A reboot leaves rescue; nothing is
+persisted. It lives in the FIRMWARE, not init: the firmware already runs
+without WiFi and owns buttons/LED/WiFi/audio, and the "server won't start at
+all" case is already covered by A/B rollback + init's key SSH. The gesture is
+the volume PAIR because it exists on every board (the action button does not);
+`internal/rescue/combo.go` is the pure state machine.
+
+- **The firmware is armv7 for every board, rook included.** `release.yml` and
+  `compile.sh` build ONE `server` with the compiler image's default
+  (GOARCH=arm), and the cgo mixer links the device's 32-bit `libtinyalsa.so`.
+  rook has an **arm64 kernel** (hence `init-rook` is aarch64) but runs the
+  armv7 userland AArch32 — so the embedded dropbear is **armv7**
+  (`dropbearmulti-arm`). The arm64 build was made first only to validate the
+  approach (static musl + musl `crypt`); the shipped embed is armv7.
+- **dropbear is embedded, not shipped in the emOS image** (`go:embed`, per-arch
+  build-tagged files; binaries gitignored, built by
+  `internal/rescue/dropbear/build-dropbear.sh` from pinned source). This keeps
+  rescue a firmware-only OTA. tinysshd stays the normal key-only SSH; dropbear
+  is ADDED for rescue, password-auth, run with no `-s` so password login works.
+- **No `/etc/shadow` may exist**, or dropbear prefers it over `/etc/passwd` and
+  the baked `$6$emosRescue$…` hash is ignored ("Bad password attempt" with the
+  right password). The emOS ramdisk has none; `OpenSSH` removes any before
+  writing the passwd line. Found while validating auth in an Alpine container
+  whose `/etc/shadow` had a locked root.
+- **init is the port-22 listener when key SSH is on**, so freeing 22 means
+  removing init's `enabled` flag (`config.WriteSSHEnabled(false)`) and waiting
+  for it to drop the socket (~2s) — killing tinysshd processes would not free
+  the port. `freeUpPort22` probes `/proc/net/tcp` for a LISTEN on 22 and only
+  disables init if something holds it.
+- **`build-dropbear.sh` must extract a fresh tree per arch.** Building arm then
+  arm64 (or vice versa) into the reused `dropbear-<ver>/` left one arch's `.o`
+  files in the other's link: "dbmulti.o: file format not recognized". Fixed to
+  `rm -rf` the tree before each extract.
+- **Security trade-off, stated plainly**: the rescue password is KNOWN and
+  grants immediate root. Anyone in RF range *during an active rescue session*
+  who joins `rescue`/`rescue` gets root on that device. It is accepted because
+  entry needs a deliberate physical 10s two-button hold, the ring goes red and
+  the device speaks the notice (nobody enters it unknowingly), and everything
+  is transient — a reboot drops the WiFi, the SSH and the passwd/dropbear
+  files (all on tmpfs or rewritten). It is a last resort for a device whose
+  network is gone and whose USB recovery is lost, not an always-on service.

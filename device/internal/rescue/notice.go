@@ -48,11 +48,11 @@ func upsample(in []float64, factor int) []float64 {
 	return out
 }
 
-// notice returns the embedded notice as float64 samples at targetRate, ready
+// Notice returns the embedded notice as float64 samples at targetRate, ready
 // for the speaker's PlayCue. targetRate should be a whole multiple of
 // NoticeRate (48000/16000 = 3 on this speaker); a non-multiple falls to the
 // integer factor, which only lowers the pitch slightly and never fails.
-func notice(targetRate int) []float64 {
+func Notice(targetRate int) []float64 {
 	factor := targetRate / NoticeRate
 	if factor < 1 {
 		factor = 1

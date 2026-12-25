@@ -400,6 +400,12 @@ func main() {
 		controlClient.StartPairing()
 	})
 
+	// Rescue gesture: both volume buttons held together enter rescue mode
+	// (internal/rescue). Armed before SubscribeToButton, as SetComboObserver
+	// requires, and independent of the link-down gate — a stranded device is
+	// exactly when it is needed.
+	startRescue(ctx, buttonController, s, pcmSpeaker, controlClient)
+
 	// Button events — forward to controller via control plane
 	_, err = buttonController.SubscribeToButton(func(event pkgbuttons.ButtonClickEvent) {
 		log.Printf("Button event: clickType=%d down=%v", event.ClickType, event.Down)

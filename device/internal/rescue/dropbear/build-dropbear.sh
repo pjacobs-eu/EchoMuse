@@ -55,7 +55,11 @@ fi
 echo "$DB_SHA512  $DB_TARBALL" | sha512sum -c - >/dev/null || {
     echo "dropbear tarball does not match its pin -- refusing" >&2
     exit 1; }
-[ -d "dropbear-$DB_VER" ] || tar xjf "$DB_TARBALL"
+# Always from a fresh tree: this script builds more than one arch into the same
+# directory, and a reused tree mixes one arch's object files into the other's
+# link ("file format not recognized").
+rm -rf "dropbear-$DB_VER"
+tar xjf "$DB_TARBALL"
 cd "dropbear-$DB_VER"
 
 # Password auth is dropbear's default (kept); zlib is dropped so nothing dynamic
