@@ -18,15 +18,17 @@ var noticePCM []byte
 // NoticeRate is the embedded notice's sample rate.
 const NoticeRate = 16000
 
-// s16ToFloat turns signed-16-bit little-endian PCM into normalised float64
-// samples in [-1, 1), the form the speaker's PlayCue takes. A trailing odd
-// byte (never expected) is dropped.
-func s16ToFloat(pcm []byte) []float64 {
+// decodeS16 turns signed-16-bit little-endian PCM into float64 samples in S16
+// units (±32768), the form the speaker's PlayCue takes — it mixes the values
+// straight onto int16 PCM, so a normalised [-1, 1) signal would be ~90dB too
+// quiet and inaudible (the first cut did exactly that). A trailing odd byte
+// (never expected) is dropped.
+func decodeS16(pcm []byte) []float64 {
 	n := len(pcm) / 2
 	out := make([]float64, n)
 	for i := 0; i < n; i++ {
 		s := int16(binary.LittleEndian.Uint16(pcm[2*i:]))
-		out[i] = float64(s) / 32768.0
+		out[i] = float64(s)
 	}
 	return out
 }
@@ -48,14 +50,15 @@ func upsample(in []float64, factor int) []float64 {
 	return out
 }
 
-// Notice returns the embedded notice as float64 samples at targetRate, ready
-// for the speaker's PlayCue. targetRate should be a whole multiple of
-// NoticeRate (48000/16000 = 3 on this speaker); a non-multiple falls to the
-// integer factor, which only lowers the pitch slightly and never fails.
+// Notice returns the embedded notice as float64 samples in S16 units at
+// targetRate, ready for the speaker's PlayCue. targetRate should be a whole
+// multiple of NoticeRate (48000/16000 = 3 on this speaker); a non-multiple
+// falls to the integer factor, which only lowers the pitch slightly and never
+// fails.
 func Notice(targetRate int) []float64 {
 	factor := targetRate / NoticeRate
 	if factor < 1 {
 		factor = 1
 	}
-	return upsample(s16ToFloat(noticePCM), factor)
+	return upsample(decodeS16(noticePCM), factor)
 }

@@ -13,9 +13,11 @@ func s16(samples ...int16) []byte {
 	return b
 }
 
-func TestS16ToFloatScalesToUnit(t *testing.T) {
-	got := s16ToFloat(s16(0, 32767, -32768, 16384))
-	want := []float64{0, 32767.0 / 32768.0, -1.0, 0.5}
+func TestDecodeS16KeepsS16Units(t *testing.T) {
+	// PlayCue mixes these values straight onto int16 PCM, so decoding must stay
+	// in S16 units (±32768): normalising to [-1, 1) would be ~90dB too quiet.
+	got := decodeS16(s16(0, 32767, -32768, 16384))
+	want := []float64{0, 32767, -32768, 16384}
 	if len(got) != len(want) {
 		t.Fatalf("len = %d, want %d", len(got), len(want))
 	}
@@ -26,8 +28,8 @@ func TestS16ToFloatScalesToUnit(t *testing.T) {
 	}
 }
 
-func TestS16ToFloatDropsAnOddTrailingByte(t *testing.T) {
-	if got := s16ToFloat([]byte{0x00, 0x40, 0x7f}); len(got) != 1 {
+func TestDecodeS16DropsAnOddTrailingByte(t *testing.T) {
+	if got := decodeS16([]byte{0x00, 0x40, 0x7f}); len(got) != 1 {
 		t.Fatalf("len = %d, want 1 (odd byte dropped)", len(got))
 	}
 }
@@ -63,10 +65,21 @@ func TestNoticeDecodesTheEmbeddedAssetAt48k(t *testing.T) {
 	if len(out) != in*3 {
 		t.Fatalf("Notice(48000) = %d samples, want %d (3x the embedded %d)", len(out), in*3, in)
 	}
-	// Every sample must be in range, or PlayCue would clip.
+	// S16 units, so every sample stays within the int16 range PlayCue mixes
+	// onto; and it must not be the near-silent normalised signal the first cut
+	// produced — at least one sample has real amplitude.
+	peak := 0.0
 	for _, s := range out {
-		if s < -1 || s >= 1 {
-			t.Fatalf("sample %v out of [-1, 1)", s)
+		if s < -32768 || s > 32767 {
+			t.Fatalf("sample %v out of int16 range", s)
 		}
+		a := s
+		if a < 0 {
+			a = -a
+		}
+		peak = max(peak, a)
+	}
+	if peak < 1 {
+		t.Fatalf("notice peak %v — samples look normalised to [-1, 1), which is inaudible through PlayCue", peak)
 	}
 }

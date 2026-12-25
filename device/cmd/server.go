@@ -184,7 +184,21 @@ func main() {
 		benchSpeaker(pcmSpeaker)
 	}
 
+	// rescueActive is raised the moment the rescue gesture fires (startRescue,
+	// via the red ring) and never falls — rescue is left only by reboot. It
+	// gates the volume buttons below; declared here so that callback, which is
+	// registered before startRescue wires the gesture, can close over it.
+	var rescueActive atomic.Bool
+
 	buttonController.SetVolumeCallback(func(direction string) {
+		// Inert in rescue: once the gesture has fired the device does nothing
+		// but stay reachable, and the release that ends the two-button hold
+		// arrives here as a volume change. Letting it through both nudges the
+		// volume and plays the "bing" preview cue, which (PlayCue replaces)
+		// cuts off the rescue notice. Rescue owns the device until reboot.
+		if rescueActive.Load() {
+			return
+		}
 		// Inert without a controller: nothing is playing to be louder or
 		// quieter, and showing the arc would acknowledge a device that
 		// cannot act. The mute button stays live — see Server.SetLinkDown.
@@ -404,7 +418,7 @@ func main() {
 	// (internal/rescue). Armed before SubscribeToButton, as SetComboObserver
 	// requires, and independent of the link-down gate — a stranded device is
 	// exactly when it is needed.
-	startRescue(ctx, buttonController, s, pcmSpeaker, controlClient)
+	startRescue(ctx, buttonController, s, pcmSpeaker, controlClient, &rescueActive)
 
 	// Button events — forward to controller via control plane
 	_, err = buttonController.SubscribeToButton(func(event pkgbuttons.ButtonClickEvent) {

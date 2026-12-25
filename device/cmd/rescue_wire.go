@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"sync/atomic"
 
 	internalbuttons "github.com/wilbowes/EchoMuse/internal/bindings/buttons"
 	"github.com/wilbowes/EchoMuse/internal/bindings/speaker"
@@ -16,28 +17,46 @@ import (
 // (OpenSSH, JoinRescueWiFi); here are the three that touch the ring, the
 // speaker and the control link.
 type rescueActions struct {
-	srv *server.Server
-	spk *speaker.PcmSpeaker
-	cc  *client.ControlClient
+	srv    *server.Server
+	spk    *speaker.PcmSpeaker
+	cc     *client.ControlClient
+	active *atomic.Bool
 }
 
 // RedRing paints the whole ring red and holds it: in rescue the device does
-// nothing else, so nothing repaints over it.
+// nothing else, so nothing repaints over it. It also raises the active flag
+// the volume buttons read, so the release that ends the two-button hold is
+// already inert by the time it arrives — RedRing runs first in the sequence,
+// which makes it the right place to say "rescue owns the device from here".
 func (a rescueActions) RedRing() error {
+	if a.active != nil {
+		a.active.Store(true)
+	}
 	a.srv.SetLEDs(allLEDs(255, 0, 0), nil)
 	return nil
 }
 
 // PlayNotice speaks the rescue notice, best effort and off the entering
 // goroutine: an 11-second clip must never hold up the WiFi and SSH steps.
+//
+// The notice is mixed through PlayCue, which sits AFTER the software volume, so
+// it carries the device's current volume gain itself — otherwise it would play
+// at full scale whatever the volume is set to. Notice returns a fresh slice, so
+// scaling it in place is safe.
 func (a rescueActions) PlayNotice() error {
 	spk := a.spk
 	if spk == nil {
 		return nil
 	}
+	samples := rescue.Notice(speakerRate)
+	if gain := speaker.VolumeGain(a.srv.VolumeLevel()); gain < 1 {
+		for i := range samples {
+			samples[i] *= gain
+		}
+	}
 	go func() {
 		defer func() { _ = recover() }()
-		spk.PlayCue(rescue.Notice(speakerRate))
+		spk.PlayCue(samples)
 	}()
 	return nil
 }
@@ -57,8 +76,9 @@ func (a rescueActions) ReportRescue() {
 // held for rescue.RescueHold enter rescue mode. SetComboObserver must run
 // before SubscribeToButton, so this is called ahead of it.
 func startRescue(ctx context.Context, bc *internalbuttons.EvDevController,
-	srv *server.Server, spk *speaker.PcmSpeaker, cc *client.ControlClient) {
-	mode := rescue.New(rescueActions{srv: srv, spk: spk, cc: cc}, log.Printf)
+	srv *server.Server, spk *speaker.PcmSpeaker, cc *client.ControlClient,
+	active *atomic.Bool) {
+	mode := rescue.New(rescueActions{srv: srv, spk: spk, cc: cc, active: active}, log.Printf)
 	w := rescue.NewWatcher(mode)
 	bc.SetComboObserver(w.OnVolume)
 	go w.Run(ctx)
