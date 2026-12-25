@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.29.0-pjacobs.1
+
+Fork build (`pjacobs-eu`), from GA 2.29.0. Adds the emOS network update for the Echo Spot (rook) — built and fail-safe, but gated until its first run has been verified on hardware — and chooses each board's own init when rebuilding an emOS image, so doebrite and rook are never flashed with a generic init. Published to `ghcr.io/pjacobs-eu/echomuse-controller`.
+
 ## 2.29.0
 
 An Echo can now wake to two words, and the end of the wake word stops turning up in front of your command. Pair with firmware v2.21.0, which this controller offers, and emOS v0.12.
