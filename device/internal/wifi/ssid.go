@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 // An SSID is 0–32 arbitrary octets (IEEE 802.11): spaces, quotes, backslashes,
@@ -117,16 +116,7 @@ func isHexPSK(psk string) bool {
 // line-based conf cannot carry quoted. Both forms verified 2026-09-19 against
 // the emOS wpa_supplicant 2.10 build parsing a real conf.
 func ssidLine(b []byte) string {
-	quotable := utf8.Valid(b)
-	for _, c := range b {
-		if c < 0x20 || c == 0x7f {
-			quotable = false
-		}
-	}
-	if quotable {
-		return "\tssid=\"" + string(b) + "\""
-	}
-	return "\tssid=" + hex.EncodeToString(b)
+	return "\tssid=" + ssidSetValue(b)
 }
 
 // pskLine is the conf line for a validated passphrase. A raw 64-hex PSK is
@@ -135,8 +125,5 @@ func ssidLine(b []byte) string {
 // (wpa_config_parse_psk, os_strrchr), so `"` and `\` inside it are literal,
 // and validate has already refused control characters and newlines.
 func pskLine(psk string) string {
-	if isHexPSK(psk) {
-		return "\tpsk=" + strings.ToLower(psk)
-	}
-	return "\tpsk=\"" + psk + "\""
+	return "\tpsk=" + pskSetValue(psk)
 }
