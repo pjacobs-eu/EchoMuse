@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.29.0-pjacobs.2
+
+Fork build (`pjacobs-eu`), from GA 2.29.0. Turns on the emOS network update for the Echo Spot (rook): a supervised first run was verified on hardware, so it is no longer gated. The image also carries emOS's own WiFi userspace for rook (its FireOS 5 `/system` has none — no busybox, so no udhcpc, and no wpa_supplicant), without which the Spot booted the new image but could not get on the network and rolled back. Published to `ghcr.io/pjacobs-eu/echomuse-controller`.
+
 ## 2.29.0-pjacobs.1
 
 Fork build (`pjacobs-eu`), from GA 2.29.0. Adds the emOS network update for the Echo Spot (rook) — built and fail-safe, but gated until its first run has been verified on hardware — and chooses each board's own init when rebuilding an emOS image, so doebrite and rook are never flashed with a generic init. Published to `ghcr.io/pjacobs-eu/echomuse-controller`.
