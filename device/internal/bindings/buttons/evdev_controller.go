@@ -20,6 +20,7 @@ type MuteCallback func()
 type EvDevController struct {
 	volumeCallback func(direction string)
 	muteCallback   func()
+	comboObserver  func(code buttons.ClickType, down bool, now time.Time)
 }
 
 // SetVolumeCallback registers a function to be called on volume button events.
@@ -32,6 +33,15 @@ func (e *EvDevController) SetVolumeCallback(cb func(direction string)) {
 // Must be called before SubscribeToButton.
 func (e *EvDevController) SetMuteCallback(cb func()) {
 	e.muteCallback = cb
+}
+
+// SetComboObserver registers a function called on every volume-button press
+// AND release, with the event's time. The rescue watcher uses it to time the
+// both-volume-buttons hold; unlike volumeCallback it fires on the press too,
+// since the hold is measured from when the pair goes down. Must be called
+// before SubscribeToButton.
+func (e *EvDevController) SetComboObserver(cb func(code buttons.ClickType, down bool, now time.Time)) {
+	e.comboObserver = cb
 }
 
 // Init stops Amazon's button daemon, which is acebutton on FireOS 5 and
@@ -95,6 +105,9 @@ func (e *EvDevController) SubscribeToButton(callback buttons.ButtonClickCallback
 				continue
 			}
 			if isVolume(k.Code) {
+				if e.comboObserver != nil {
+					e.comboObserver(k.Code, k.Down, time.Now())
+				}
 				if !k.Down && e.volumeCallback != nil {
 					e.volumeCallback(map[buttons.ClickType]string{
 						buttons.VolumeUpClick: "up", buttons.VolumeDownClick: "down"}[k.Code])

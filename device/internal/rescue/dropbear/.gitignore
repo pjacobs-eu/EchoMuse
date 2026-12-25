@@ -1,0 +1,8 @@
+# Build artifacts from build-dropbear.sh. Committed here: only the script and
+# its pinned-source recipe. The static per-arch binaries are produced from the
+# pinned source (the firmware build runs the script; a developer runs it once),
+# never carried in the tree.
+dropbear-*/
+*.tar.bz2
+*.tar.gz
+dropbearmulti-*
