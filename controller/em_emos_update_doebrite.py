@@ -460,9 +460,13 @@ async def run_update(io) -> str:
     return version
 
 
-async def settle_on_connect(sh):
+async def settle_on_connect(sh, board=None):
     """A freshly connected doebrite device: record its emOS, and settle a
     trial mark the update task is no longer around to settle.
+
+    `board` is accepted for one shared call site with the amonet path and
+    unused here: doebrite settles from its NAND slot record, not a partition
+    image, so there is no boot device to resolve.
 
     The counterpart to em_emos_update.settle_on_connect. Stateless: the mark
     names the slot and version it was written for, so "the device booted that,

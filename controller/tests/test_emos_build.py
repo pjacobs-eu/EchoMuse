@@ -393,6 +393,26 @@ def test_a_good_init_has_no_problems():
     assert eb.init_binary_problems(fake_init()) == []
 
 
+def test_init_matches_board_reads_the_build_from_the_binary():
+    # doebrite and rook need their own build-time init; a generic one would
+    # mount another board's partitions and brick the boot. The check is on the
+    # binary, not the asset name, so a mislabelled or omitted variant is caught.
+    generic = fake_init()
+    assert eb.init_matches_board(generic, "doebrite") is False
+    assert eb.init_matches_board(generic, "rook") is False
+    # A board with no layout variant accepts any init of the right arch.
+    assert eb.init_matches_board(generic, "biscuit") is True
+    assert eb.init_matches_board(generic, None) is True
+    # The real build carries its marker string.
+    doeb = generic + eb._BOARD_INIT_MARKER["doebrite"]
+    rook = generic + eb._BOARD_INIT_MARKER["rook"]
+    assert eb.init_matches_board(doeb, "doebrite") is True
+    assert eb.init_matches_board(rook, "rook") is True
+    # Each board's build is NOT accepted for the other.
+    assert eb.init_matches_board(doeb, "rook") is False
+    assert eb.init_matches_board(rook, "doebrite") is False
+
+
 def test_an_arm32_init_is_refused_for_a_64_bit_kernel():
     """
     The mistake that cost five flashed images: FireOS 5's biscuit boots ARM64,

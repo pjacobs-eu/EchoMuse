@@ -13,6 +13,13 @@ both (emos/init/init.c hardcodes it for its own rollback), and everything that
 differs between them — kernel architecture, the `emos.system=` stamp or its
 absence — is already inside that image and is carried across untouched.
 
+The one exception is the boot partition's NUMBER: the Echo Spot (rook) boots
+from p9, because its p10 is TWRP — the only way back, as it has no A/B slot.
+`boot_dev_for` resolves it per board (and refuses, hard, ever to return a
+board's recovery partition), so the single number every command here reads and
+writes is the right one; rook's init also unlinks the p10 node under emOS, so a
+stray write there fails rather than destroying the recovery.
+
 What can go wrong, and what answers each:
 
 - **The read, the push or the write corrupts bytes.** md5 at both ends of each,
@@ -42,6 +49,44 @@ import em_emos_build as build
 from em_oww_assets import parse_free_mb
 
 BOOT_DEV = "/dev/block/mmcblk0p10"
+
+# The boot partition this update reads and writes, per board. biscuit/radar and
+# the amonet Dots keep p10 (proven in the field). The Echo Spot (rook) is the
+# one board here whose boot is elsewhere: p9, because on it p10 is the Spot's
+# TWRP recovery — the ONLY way back if a flash goes wrong. Resolving by this
+# table, not a hardcoded number, is what keeps a rook write off p10. A board
+# absent here uses BOOT_DEV. See boot_dev_for, which also refuses, hard, ever
+# to hand back a board's recovery partition as its boot device.
+_BOOT_DEV_BY_BOARD = {"rook": "/dev/block/mmcblk0p9"}
+
+# The partition each board must NEVER have written as if it were boot — its
+# recovery. rook's p10 is TWRP; writing it is the one unrecoverable mistake on
+# the Spot (no A/B slot, so TWRP is the whole safety net). The device's own init
+# also unlinks this node under emOS, so a stray write fails there too; this is
+# the controller-side half of the same guarantee.
+_RECOVERY_DEV_BY_BOARD = {"rook": "/dev/block/mmcblk0p10"}
+
+
+def boot_dev_for(board) -> str:
+    """The boot partition to read and write for `board`.
+
+    Fails closed: if a board's resolved boot device is also its recovery
+    partition, this raises rather than return it, so no caller can be handed a
+    device that would overwrite the way back. rook has no A/B slot, so a wrong
+    answer here is a brick with no recovery."""
+    dev = _BOOT_DEV_BY_BOARD.get(board, BOOT_DEV)
+    if dev == _RECOVERY_DEV_BY_BOARD.get(board):
+        raise ValueError(
+            f"refusing {board}: its boot device {dev} is its recovery "
+            f"partition — writing it would destroy the only way back")
+    return dev
+
+
+def _sysfs_size_path(boot_dev: str) -> str:
+    """The sysfs size node for a /dev/block/mmcblk0pN boot device."""
+    return f"/sys/class/block/{boot_dev.rsplit('/', 1)[-1]}/size"
+
+
 OS_RELEASE = "/etc/os-release"
 GOOD_IMG = "/data/emos/boot-good.img"
 BOOT_STATE = "/data/emos/boot.state"
@@ -447,15 +492,15 @@ def mark_verdict(mark: dict, running_build, boot_id=None) -> str:
 # hex/version text that has passed a regex — nothing a user typed. Each command
 # ends by echoing OK, and a reply without it is "did not run", never a pass.
 
-def preflight_cmd() -> str:
+def preflight_cmd(boot_dev: str = BOOT_DEV) -> str:
     """One round trip: what is running, and whether it is safe to replace."""
     hdr = "busybox dd if={} bs={} count=1 2>/dev/null | busybox base64"
     return (
         f"echo OSR_BEGIN; cat {OS_RELEASE} 2>/dev/null; echo OSR_END; "
         f"echo \"STATE:$(cat {BOOT_STATE} 2>/dev/null)\"; "
-        f"echo HDR_BEGIN; {hdr.format(BOOT_DEV, BLOCK)}; echo HDR_END; "
+        f"echo HDR_BEGIN; {hdr.format(boot_dev, BLOCK)}; echo HDR_END; "
         f"echo GOOD_BEGIN; {hdr.format(GOOD_IMG, BLOCK)}; echo GOOD_END; "
-        f"echo \"SECTORS:$(cat /sys/class/block/mmcblk0p10/size 2>/dev/null)\"; "
+        f"echo \"SECTORS:$(cat {_sysfs_size_path(boot_dev)} 2>/dev/null)\"; "
         f"echo \"MD5TOOL:$(echo x | busybox md5sum 2>/dev/null)\"; "
         f"echo \"B64TOOL:$(echo x | busybox base64 2>/dev/null)\"; "
         # The exact flags the write uses, against a scratch file.
@@ -568,8 +613,8 @@ def chunks(length: int):
             for s in range(0, total, CHUNK_BLOCKS)]
 
 
-def read_chunk_cmd(skip: int, count: int) -> str:
-    dd = (f"busybox dd if={BOOT_DEV} bs={BLOCK} skip={int(skip)} "
+def read_chunk_cmd(skip: int, count: int, boot_dev: str = BOOT_DEV) -> str:
+    dd = (f"busybox dd if={boot_dev} bs={BLOCK} skip={int(skip)} "
           f"count={int(count)} 2>/dev/null")
     return (f"echo CHUNK_BEGIN; {dd} | busybox base64; echo CHUNK_END; "
             f"echo \"CHUNKMD5:$({dd} | busybox md5sum)\"; echo {OK}")
@@ -586,26 +631,27 @@ def parse_chunk(out: str, count: int):
     return data if hashlib.md5(data).hexdigest() == md5_after(out, "CHUNKMD5:") else None
 
 
-def _md5_of_device(length: int) -> str:
-    return (f"busybox dd if={BOOT_DEV} bs={BLOCK} count={length // BLOCK} "
+def _md5_of_device(length: int, boot_dev: str = BOOT_DEV) -> str:
+    return (f"busybox dd if={boot_dev} bs={BLOCK} count={length // BLOCK} "
             f"2>/dev/null | busybox md5sum")
 
 
-def verify_cmd(length: int) -> str:
+def verify_cmd(length: int, boot_dev: str = BOOT_DEV) -> str:
     """Both digests, read off the flash rather than the page cache."""
-    return "sync; echo 3 > /proc/sys/vm/drop_caches; " + digests_cmd(length)
+    return ("sync; echo 3 > /proc/sys/vm/drop_caches; "
+            + digests_cmd(length, boot_dev))
 
 
-def refresh_good_cmd(length: int) -> str:
+def refresh_good_cmd(length: int, boot_dev: str = BOOT_DEV) -> str:
     """Make boot-good.img the running image, and report both digests."""
     return (
-        f"busybox dd if={BOOT_DEV} of={GOOD_IMG}.new bs={BLOCK} "
+        f"busybox dd if={boot_dev} of={GOOD_IMG}.new bs={BLOCK} "
         f"count={length // BLOCK} 2>/dev/null && sync && "
-        f"mv {GOOD_IMG}.new {GOOD_IMG}; " + digests_cmd(length))
+        f"mv {GOOD_IMG}.new {GOOD_IMG}; " + digests_cmd(length, boot_dev))
 
 
-def digests_cmd(length: int) -> str:
-    return (f"echo \"DEVMD5:$({_md5_of_device(length)})\"; "
+def digests_cmd(length: int, boot_dev: str = BOOT_DEV) -> str:
+    return (f"echo \"DEVMD5:$({_md5_of_device(length, boot_dev)})\"; "
             f"echo \"GOODMD5:$(busybox md5sum {GOOD_IMG} 2>/dev/null)\"; "
             f"echo {OK}")
 
@@ -618,7 +664,7 @@ def mark_cmd(image_id: str, build_id: str, version: str) -> str:
             f"echo MARK_BEGIN; cat {TRIAL_MARK}; echo MARK_END; echo {OK}")
 
 
-def write_cmd(source: str, length: int) -> str:
+def write_cmd(source: str, length: int, boot_dev: str = BOOT_DEV) -> str:
     """Write `source` to the boot partition and read it back off the flash.
 
     The read-back follows a cache drop: a dd here can finish at page-cache
@@ -627,10 +673,10 @@ def write_cmd(source: str, length: int) -> str:
     if source not in (NEW_IMG, GOOD_IMG):
         raise ValueError(f"not an image this module writes: {source!r}")
     return (
-        f"busybox dd if={source} of={BOOT_DEV} bs={BLOCK} conv=notrunc,fsync "
+        f"busybox dd if={source} of={boot_dev} bs={BLOCK} conv=notrunc,fsync "
         f"2>/dev/null; echo \"DD:$?\"; sync; "
         f"echo 3 > /proc/sys/vm/drop_caches; "
-        f"echo \"READBACK:$({_md5_of_device(length)})\"; echo {OK}")
+        f"echo \"READBACK:$({_md5_of_device(length, boot_dev)})\"; echo {OK}")
 
 
 def md5_after(out: str, prefix: str) -> str:
@@ -659,11 +705,11 @@ CLEANUP_CMD = f"rm -f {NEW_IMG} {NEW_IMG}.part {TRIAL_MARK}.tmp; echo {OK}"
 CONFIRM_CMD = f"rm -f {TRIAL_MARK} {ROLLBACK_REC}; sync; " + CLEANUP_CMD
 
 
-def status_cmd() -> str:
+def status_cmd(boot_dev: str = BOOT_DEV) -> str:
     """What a connected emOS device is running, and any mark it carries."""
     return (f"echo OSR_BEGIN; cat {OS_RELEASE} 2>/dev/null; echo OSR_END; "
             f"echo MARK_BEGIN; cat {TRIAL_MARK} 2>/dev/null; echo MARK_END; "
-            f"echo HDR_BEGIN; busybox dd if={BOOT_DEV} bs={BLOCK} count=1 "
+            f"echo HDR_BEGIN; busybox dd if={boot_dev} bs={BLOCK} count=1 "
             f"2>/dev/null | busybox base64; echo HDR_END; "
             f"echo \"STATE:$(cat {BOOT_STATE} 2>/dev/null)\"; "
             f"echo \"UPTIME:$(cat /proc/uptime 2>/dev/null)\"; "
@@ -730,12 +776,13 @@ class Refused(Exception):
 UNCHANGED = " — nothing was changed"
 
 
-async def _read_image(io, length: int):
+async def _read_image(io, length: int, boot_dev: str = BOOT_DEV):
     parts = []
     plan = chunks(length)
     for n, (skip, count) in enumerate(plan, 1):
         for _ in range(3):
-            data = parse_chunk(await io.sh(read_chunk_cmd(skip, count), 90.0), count)
+            data = parse_chunk(
+                await io.sh(read_chunk_cmd(skip, count, boot_dev), 90.0), count)
             if data is not None or io.relink() != "same":
                 break
         if data is None:
@@ -750,7 +797,14 @@ async def run_update(io) -> str:
     and confirmed; raises Refused with the reason otherwise."""
     # 1. Is it safe to replace what is running?
     await io.step("Checking the device")
-    pre = parse_preflight(await io.sh(preflight_cmd(), 45.0))
+    # The one partition this reads and writes, resolved for this board. rook's
+    # boot is p9, not p10 (p10 is its TWRP); boot_dev_for refuses to hand back a
+    # recovery partition, so a write can never land on the way back.
+    try:
+        dev = boot_dev_for(getattr(io, "board", None))
+    except ValueError as e:
+        raise Refused(f"{e}" + UNCHANGED)
+    pre = parse_preflight(await io.sh(preflight_cmd(dev), 45.0))
     problems = preflight_problems(pre)
     if problems:
         raise Refused("; ".join(problems) + UNCHANGED)
@@ -763,7 +817,7 @@ async def run_update(io) -> str:
 
     # 2. Read the running image, and prove it is the running image.
     await io.step(f"Reading the running image (emOS {old_version})")
-    reference = await _read_image(io, length)
+    reference = await _read_image(io, length, dev)
     if reference is None:
         raise Refused("could not read the boot partition off the device "
                       "intact" + UNCHANGED)
@@ -773,13 +827,13 @@ async def run_update(io) -> str:
     ref_md5 = hashlib.md5(reference).hexdigest()
 
     # 3. The way back: boot-good.img must BE the running image.
-    out = await io.sh(digests_cmd(length) if good_matches(pre)
-                      else refresh_good_cmd(length), 90.0)
+    out = await io.sh(digests_cmd(length, dev) if good_matches(pre)
+                      else refresh_good_cmd(length, dev), 90.0)
     if md5_after(out, "DEVMD5:") != ref_md5:
         raise Refused("the boot partition changed while it was being read"
                       + UNCHANGED)
     if md5_after(out, "GOODMD5:") != ref_md5:
-        out = await io.sh(refresh_good_cmd(length), 90.0)
+        out = await io.sh(refresh_good_cmd(length, dev), 90.0)
         if md5_after(out, "GOODMD5:") != ref_md5:
             raise Refused("could not save a verified copy of the running "
                           "image to roll back to" + UNCHANGED)
@@ -830,16 +884,16 @@ async def run_update(io) -> str:
 
     await io.step("Writing the boot partition — do not unplug the Echo")
     verdict = write_verdict(
-        await io.sh(write_cmd(NEW_IMG, len(image)), 180.0), info["md5"])
+        await io.sh(write_cmd(NEW_IMG, len(image), dev), 180.0), info["md5"])
     if verdict != "ok":
         # Unknown (the link dropped mid-command) or a mismatch: ask the flash
         # itself, once any dd still running has had time to finish.
         await io.sleep(10.0)
-        out = await io.sh(verify_cmd(len(image)), 90.0)
+        out = await io.sh(verify_cmd(len(image), dev), 90.0)
         if md5_after(out, "DEVMD5:") == info["md5"]:
             verdict = "ok"
     if verdict != "ok":
-        await _restore(io, length, ref_md5)
+        await _restore(io, length, ref_md5, dev)
 
     # 7. Restart into it and watch.
     await io.step(f"Restarting into emOS {version}")
@@ -847,15 +901,15 @@ async def run_update(io) -> str:
     # Waited on rather than fired and dropped: closing the session kills the
     # shell, and a `sync` still running would take the restart with it.
     await io.sh(REBOOT_CMD, 20.0)
-    await _watch(io, version, new_build, old_version, old_build, asked)
+    await _watch(io, version, new_build, old_version, old_build, asked, dev)
     return version
 
 
-async def _restore(io, length: int, ref_md5: str):
+async def _restore(io, length: int, ref_md5: str, boot_dev: str = BOOT_DEV):
     """The write did not verify: put the running image back, while the init
     that is running it still is. Always raises."""
     for _ in range(5):
-        if write_verdict(await io.sh(write_cmd(GOOD_IMG, length), 180.0),
+        if write_verdict(await io.sh(write_cmd(GOOD_IMG, length, boot_dev), 180.0),
                          ref_md5) == "ok":
             await io.sh(CONFIRM_CMD, 20.0)
             raise Refused(
@@ -869,13 +923,14 @@ async def _restore(io, length: int, ref_md5: str):
         "correctly, and writing the previous image back did not verify "
         "either, so its boot partition may not hold a bootable image. It "
         "keeps working until it restarts. From its Console tab, run: "
-        f"busybox dd if={GOOD_IMG} of={BOOT_DEV} bs={BLOCK} conv=notrunc,fsync "
+        f"busybox dd if={GOOD_IMG} of={boot_dev} bs={BLOCK} conv=notrunc,fsync "
         "— then compare `busybox md5sum` of both. If it restarts before "
         "that succeeds it will need TWRP, a USB cable and the provisioning "
         "wizard to recover.")
 
 
-async def _watch(io, version, new_build, old_version, old_build, asked):
+async def _watch(io, version, new_build, old_version, old_build, asked,
+                 boot_dev: str = BOOT_DEV):
     """After the restart: confirm the new image, or say what came back."""
     not_restarted = (
         f"the Echo did not restart. emOS {version} is written and verified, "
@@ -893,7 +948,7 @@ async def _watch(io, version, new_build, old_version, old_build, asked):
             if io.now() > asked + 90:
                 raise Refused(not_restarted)
             continue
-        st = parse_status(await io.sh(status_cmd(), 30.0))
+        st = parse_status(await io.sh(status_cmd(boot_dev), 30.0))
         if not st:
             continue                    # the shell plane is not up yet
         await io.record(st["version"], st["build"])
@@ -926,7 +981,7 @@ async def _watch(io, version, new_build, old_version, old_build, asked):
         f"if it stays off the network it needs its USB console.")
 
 
-async def settle_on_connect(sh):
+async def settle_on_connect(sh, board=None):
     """What a freshly connected emOS device runs, and any trial mark settled.
 
     For when no update task is watching — the controller restarted mid-update.
@@ -935,8 +990,12 @@ async def settle_on_connect(sh):
     device alone. Returns (status, verdict); status is {} if it did not answer.
     Verdicts are mark_verdict's, plus "incomplete": no mark, but the pushed
     image is still on /data, so an update was started and did not finish.
+
+    `board` resolves which partition holds the running image: rook's is p9, not
+    the p10 every other amonet board boots from. Reading the wrong one here
+    would misreport the running version (read-only, never a write).
     """
-    st = parse_status(await sh(status_cmd(), 30.0))
+    st = parse_status(await sh(status_cmd(boot_dev_for(board)), 30.0))
     if not st:
         return {}, "none"
     verdict = mark_verdict(st["mark"], st["build"], st.get("boot_id"))

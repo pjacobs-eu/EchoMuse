@@ -37,10 +37,16 @@ TYPE_IDS = {
     "doebrite": "A30YDR2MK8HMRV",
 }
 
-# Boards whose emOS boot image is not on mmcblk0p10, where the emOS update
-# reads and writes it (em_emos_update.BOOT_DEV). On the Echo Spot p10 is the
-# recovery partition and boot is p9.
-EMOS_OWN_LAYOUT = {"rook"}
+# Boards whose emOS network update is IMPLEMENTED but not yet verified on
+# physical hardware. The Echo Spot (rook) now resolves its boot to p9 (not the
+# p10 every other amonet board boots from, which on the Spot is TWRP), and its
+# own init unlinks the p10 node under emOS, so neither the controller nor the
+# device's rollback can write the recovery (em_emos_update.boot_dev_for,
+# emos/init/init.c). What has NOT happened is an over-the-network update on a
+# real Spot. The Spot has no A/B boot slot — TWRP on p10 is the only way back —
+# so the first update must be run supervised, with a cable and TWRP ready.
+# Taking a board OUT of this set is the single edit that turns its update on.
+EMOS_OTA_UNVERIFIED = {"rook"}
 
 # No board reported is firmware from before boards (biscuit only), and
 # "unknown" is a device nothing identified, which runs biscuit's layout.
@@ -93,10 +99,12 @@ def build_refusal(binary: bytes, board: str | None) -> str | None:
 
 def emos_update_refusal(board: str | None) -> str | None:
     """Why the emOS update must not run on this board, or None."""
-    if board in EMOS_OWN_LAYOUT:
-        return (f"The emOS update is not available for the {model(board)}: "
-                f"its boot image is on another partition than the one the "
-                f"update writes. Update its emOS with a cable.")
+    if board in EMOS_OTA_UNVERIFIED:
+        return (f"The emOS network update for the {model(board)} is built but "
+                f"not yet verified on hardware. This board has no second boot "
+                f"slot — its recovery is the only way back — so the first "
+                f"update must be run supervised, with TWRP and a USB cable "
+                f"ready. It is enabled once that has been done.")
     return None
 
 

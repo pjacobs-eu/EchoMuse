@@ -2020,6 +2020,50 @@ The run also showed two deployment gaps, bridged by hand for the live run (an
   and the load addresses, and `_load_stage2_template` refuses a stale one —
   a wrong loader byte would otherwise reach a boot silently.
 
+### The init is chosen by board, not only by architecture (2026-12-25)
+
+An emOS update REBUILDS the running image with the init from the release. The
+release built only a generic `init` (aarch64) and `init32` (armv7), and
+`select_payload` chose between them by the device's kernel architecture alone.
+But doebrite (`-DEMOS_DOEBRITE`, raw NAND/UBI, em-slot) and rook
+(`-DEMOS_ROOK`, boot on p9) are **build-time variants** of the one `init.c`: a
+generic init of the right architecture mounts the wrong partitions and the
+device boots to nothing. The doebrite live run (0.12-doebrite.9) only worked
+because the bundle was hand-built with doebrite's own init32; from an actual
+release, doebrite — and rook — would have been rebuilt with the wrong init.
+
+Closed on both ends. `emos-release.yml` now compiles `init32-doebrite` and
+`init-rook` with their defines, asserts each is the right architecture, differs
+from the generic init of that architecture (a dropped `-D` would compile a
+byte-identical binary), and carries the marker string its board is known by;
+both ride inside the payload bundle, never as a loose asset. `select_payload`
+prefers `INIT_BY_BOARD` over the arch init AND proves from the binary that the
+chosen init is that board's build (`em_emos_build.init_matches_board`:
+doebrite names `/sbin/em-slot`, rook writes `/dev/block/mmcblk0p9`) — so a
+release that omits or mislabels a variant REFUSES that board rather than
+flashing a wrong init. A board with no variant (biscuit/radar/donut) still
+takes any init of its architecture.
+
+### The boot partition is resolved per board; rook's is p9, not the p10 TWRP (2026-12-25)
+
+The amonet path hardcoded `mmcblk0p10` as the boot partition everywhere. On the
+Echo Spot (rook) p10 is TWRP — the only way back, as it has no A/B slot — and
+boot is p9. `boot_dev_for(board)` now resolves it (rook → p9, everything else →
+p10) and **fails closed**: it refuses, hard, ever to return a board's own
+recovery partition, so a write can never land on the way back whatever a table
+says. Every command builder takes the resolved device; with no board each is
+byte-identical to its old p10 form, so the proven biscuit/radar/donut path did
+not move (`tests/test_emos_update.py`). rook's own init is the device-side half
+of the same guarantee: under `EMOS_ROOK` it unlinks the p10 node, so a stray
+write — its rollback or the controller — fails rather than taking TWRP.
+
+rook's emOS update is now built and fail-safe, but no over-the-network update
+has run on a physical Spot, so it is **gated** (`em_boards.EMOS_OTA_UNVERIFIED`)
+until a supervised first run with TWRP and a cable ready. Taking rook out of
+that set is the single edit that turns it on. The refusal that stood before
+("boot image on another partition … update with a cable") is gone: the layout
+is handled now; what is left is the hardware verification.
+
 ## Provisioning wizard (`dashboard.jsx`, `_WIZARD_STEPS`)
 
 The WebUSB/ADB wizard that takes a stock Dot to a fielded device. Four rules,

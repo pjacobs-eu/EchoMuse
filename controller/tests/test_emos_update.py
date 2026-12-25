@@ -32,10 +32,10 @@ def installed(version="emos-v0.9", arch="arm64", system_part=13, init_fill=1):
     return eb.build_emos_image(ref, init, version, system_part=system_part)["image"]
 
 
-def new_init(arch="arm64"):
+def new_init(arch="arm64", marker=b""):
     machine, cls = (183, 2) if arch == "arm64" else (40, 1)
     return fx.fake_init(machine=machine, elf_class=cls, size=8192) \
-        + up.TRIAL_MARK.encode() + b"\0"
+        + up.TRIAL_MARK.encode() + b"\0" + marker
 
 
 def updated(reference, version="emos-v0.10", arch="arm64"):
@@ -278,6 +278,76 @@ def test_an_init_without_the_trial_is_recognised_from_the_binary():
 def test_the_real_init_source_carries_the_string_the_check_looks_for():
     src = (REPO / "emos" / "init" / "init.c").read_text()
     assert f'"{up.TRIAL_MARK}"' in src
+
+
+# ── The boot partition is resolved per board, and never the recovery ──────────
+#
+# Every other amonet board boots from p10; the Echo Spot (rook) boots from p9,
+# and ITS p10 is TWRP — the only way back, as it has no A/B slot. A single wrong
+# partition number here is an unrecoverable brick, so these prove the resolution
+# at the level of the strings that reach the device.
+
+ROOK_BOOT = "/dev/block/mmcblk0p9"
+ROOK_TWRP = "/dev/block/mmcblk0p10"
+
+
+def test_boot_device_is_p9_for_rook_and_p10_for_every_other_board():
+    assert up.boot_dev_for("rook") == ROOK_BOOT
+    for board in ("biscuit", "radar", "donut", None, "unknown"):
+        assert up.boot_dev_for(board) == up.BOOT_DEV == ROOK_TWRP
+
+
+def test_boot_dev_for_refuses_to_hand_back_a_recovery_partition(monkeypatch):
+    # The fail-safe: if a board's boot device were ever set to its own recovery
+    # partition, resolution raises rather than return it — a write can never
+    # land on the way back, whatever the table says.
+    monkeypatch.setitem(up._BOOT_DEV_BY_BOARD, "rook",
+                        up._RECOVERY_DEV_BY_BOARD["rook"])
+    with pytest.raises(ValueError):
+        up.boot_dev_for("rook")
+
+
+def test_every_rook_command_targets_p9_and_never_the_twrp_partition():
+    dev = up.boot_dev_for("rook")
+    cmds = [
+        up.preflight_cmd(dev),
+        up.read_chunk_cmd(0, 8, dev),
+        up._md5_of_device(up.BLOCK * 8, dev),
+        up.verify_cmd(up.BLOCK * 8, dev),
+        up.refresh_good_cmd(up.BLOCK * 8, dev),
+        up.digests_cmd(up.BLOCK * 8, dev),
+        up.write_cmd(up.NEW_IMG, up.BLOCK * 8, dev),
+        up.status_cmd(dev),
+    ]
+    for cmd in cmds:
+        assert ROOK_BOOT in cmd, cmd
+        assert ROOK_TWRP not in cmd, (
+            "a rook command referenced p10 — that is its TWRP: " + cmd)
+    # The size probe follows the boot device, not a hardcoded p10.
+    assert "/sys/class/block/mmcblk0p9/size" in up.preflight_cmd(dev)
+
+
+def test_biscuit_commands_are_unchanged_by_the_board_aware_default():
+    # The proven path: with no board, every builder is byte-identical to its
+    # p10 default, so nothing about biscuit/radar/donut moved.
+    for board in (None, "biscuit"):
+        dev = up.boot_dev_for(board)
+        assert up.preflight_cmd(dev) == up.preflight_cmd()
+        assert up.read_chunk_cmd(0, 8, dev) == up.read_chunk_cmd(0, 8)
+        assert up.write_cmd(up.NEW_IMG, up.BLOCK * 8, dev) \
+            == up.write_cmd(up.NEW_IMG, up.BLOCK * 8)
+        assert up.status_cmd(dev) == up.status_cmd()
+
+
+def test_the_rook_init_source_removes_the_p10_node_itself():
+    # The device-side half of the same guarantee: under EMOS_ROOK, init unlinks
+    # the p10 node so even a stray write (its own rollback, or the controller)
+    # fails rather than taking TWRP with it.
+    src = (REPO / "emos" / "init" / "init.c").read_text()
+    assert "EMOS_ROOK" in src
+    assert 'unlink("/dev/block/mmcblk0p10")' in src
+    # And rook's boot device in init matches what the controller writes.
+    assert '"/dev/block/mmcblk0p9"' in src
 
 
 # ── The trial mark, and init's half of it ────────────────────────────────────

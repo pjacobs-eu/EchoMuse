@@ -166,6 +166,61 @@ jobs:
             exit 1
           fi
 
+      # A board whose partition layout differs from biscuit's needs its OWN
+      # init, not just one for its kernel architecture: a generic init mounts
+      # the wrong partitions and the device boots to nothing. These are
+      # build-time variants of the same init.c. doebrite (-DEMOS_DOEBRITE) is
+      # armv7a (FireOS 6, like init32) and uses raw NAND/UBI and em-slot; rook
+      # (-DEMOS_ROOK) is aarch64 (FireOS 5, like init) and boots from p9, with
+      # p10 the Spot's TWRP. The controller selects them by board and PROVES
+      # from the binary that the right one was chosen (em_emos_ota.INIT_BY_BOARD,
+      # em_emos_build.init_matches_board), so a release missing one makes the
+      # controller REFUSE that board's emOS update rather than flash a wrong
+      # init. The marker greps below are the same strings that guard checks.
+      - name: Compile init32-doebrite (armv7a, -DEMOS_DOEBRITE)
+        run: |
+          docker run --rm -v "${{ github.workspace }}/emos":/emos -w /emos \
+            echomuse-compiler bash -lc \
+            "/opt/android/ndk/21.4.7075529/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang \
+               -static -O2 -Wall -DEMOS_DOEBRITE -o build/init32-doebrite init/init.c"
+
+      - name: Compile init-rook (aarch64, -DEMOS_ROOK)
+        run: |
+          docker run --rm -v "${{ github.workspace }}/emos":/emos -w /emos \
+            echomuse-compiler bash -lc \
+            "/opt/android/ndk/21.4.7075529/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang \
+               -static -O2 -Wall -DEMOS_ROOK -o build/init-rook init/init.c"
+
+      - name: Verify the board inits are static, the right arch, and the build they claim
+        # Each is silent when wrong and fatal on the device. Beyond arch and
+        # static, each is compared against the generic init of its own arch (a
+        # missing -D would produce a byte-identical binary) and grepped for the
+        # marker string the controller's init_matches_board uses to tell the
+        # build apart — doebrite names /sbin/em-slot, rook writes p9.
+        run: |
+          file emos/build/init32-doebrite emos/build/init-rook
+          ls -lh emos/build/init32-doebrite emos/build/init-rook
+          file emos/build/init32-doebrite | grep -q "32-bit LSB executable, ARM" || {
+            echo "::error::init32-doebrite is not a 32-bit ARM binary"; exit 1; }
+          file emos/build/init-rook | grep -q "ARM aarch64" || {
+            echo "::error::init-rook is not an aarch64 binary"; exit 1; }
+          for f in init32-doebrite init-rook; do
+            file "emos/build/$f" | grep -q "statically linked" || {
+              echo "::error::$f is not statically linked"; exit 1; }
+          done
+          if cmp -s emos/build/init32 emos/build/init32-doebrite; then
+            echo "::error::init32-doebrite equals the generic init32 — -DEMOS_DOEBRITE did not apply"
+            exit 1
+          fi
+          if cmp -s emos/build/init emos/build/init-rook; then
+            echo "::error::init-rook equals the generic init — -DEMOS_ROOK did not apply"
+            exit 1
+          fi
+          grep -q "/sbin/em-slot" emos/build/init32-doebrite || {
+            echo "::error::init32-doebrite is missing its doebrite marker"; exit 1; }
+          grep -q "/dev/block/mmcblk0p9" emos/build/init-rook || {
+            echo "::error::init-rook is missing its rook marker"; exit 1; }
+
       # em-slot, doebrite's raw-NAND A/B boot-slot writer (emos/doebrite/emslot.c).
       # Our own source, built armv7a static like init32 — doebrite's FireOS 6 is
       # 32-bit and this execs with no dynamic loader. It travels inside the
@@ -341,6 +396,7 @@ jobs:
           python3 emos/tools/make-payload-bundle.py "$GITHUB_REF_NAME" \
             emos/build/emos-payload.zip \
             emos/build/init emos/build/init32 \
+            emos/build/init32-doebrite emos/build/init-rook \
             emos/build/wpa/wpa_supplicant emos/build/wpa/wpa_cli \
             emos/build/wpa/em-wifi emos/build/bb/busybox \
             emos/build/e2/e2fsck \

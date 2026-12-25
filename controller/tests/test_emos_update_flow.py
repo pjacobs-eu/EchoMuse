@@ -337,8 +337,12 @@ def test_em_slot_rides_only_in_a_doebrite_image_and_only_when_the_release_has_it
     # em-slot is doebrite's raw-NAND A/B writer and meaningless elsewhere, so it
     # is board-gated. doebrite's FireOS 6 is 32-bit, so arch is "arm".
     import em_emos_ota as ota
-    base = {"init": new_init("arm64"), "init32": new_init("arm"), "e2fsck": b"E",
-            **{n: n.encode() for n in ota.SBIN_ASSETS}}
+    # doebrite's init must be its own build, so its init32 carries the marker
+    # select_payload now checks (init_matches_board) — otherwise a doebrite
+    # select would refuse before this test could reach the em-slot gating.
+    base = {"init": new_init("arm64"),
+            "init32": new_init("arm", eb._BOARD_INIT_MARKER["doebrite"]),
+            "e2fsck": b"E", **{n: n.encode() for n in ota.SBIN_ASSETS}}
 
     # doebrite, release carries it -> installed.
     _, sbin, _, err = ota.select_payload(dict(base, **{"em-slot": b"ES"}),
@@ -355,6 +359,62 @@ def test_em_slot_rides_only_in_a_doebrite_image_and_only_when_the_release_has_it
         _, sbin, _, err = ota.select_payload(dict(base, **{"em-slot": b"ES"}),
                                              arch, "emos-v0.12", board)
         assert err is None and "em-slot" not in sbin, board
+
+
+def test_a_board_with_its_own_layout_refuses_a_generic_init():
+    # doebrite (NAND/UBI) and rook (boot on p9, TWRP on p10) each need an init
+    # built for their layout. A release that carries only a generic arch init
+    # must REFUSE for them, never flash an init that mounts another board's
+    # partitions. Proven from the binary, so a mislabelled asset cannot slip by.
+    import em_emos_ota as ota
+    generic = {"init": new_init("arm64"), "init32": new_init("arm"),
+               "e2fsck": b"E", **{n: n.encode() for n in ota.SBIN_ASSETS}}
+    for board, arch in [("doebrite", "arm"), ("rook", "arm64")]:
+        _, _, _, err = ota.select_payload(generic, arch, "emos-v0.13", board)
+        assert err is not None and err.status == 502, board
+        assert "wrong_board_init" in err.text, board
+
+
+def test_a_boards_own_init_build_is_preferred_and_accepted():
+    # The release carries the board's own init under INIT_BY_BOARD's name; it
+    # is chosen over the plain arch init and passes the board-match check.
+    import em_emos_ota as ota
+    sbin = {n: n.encode() for n in ota.SBIN_ASSETS}
+    doeb = {"init": new_init("arm64"), "init32": new_init("arm"),
+            "init32-doebrite": new_init("arm", eb._BOARD_INIT_MARKER["doebrite"]),
+            "e2fsck": b"E", **sbin}
+    init, _, _, err = ota.select_payload(doeb, "arm", "emos-v0.13", "doebrite")
+    assert err is None and eb._BOARD_INIT_MARKER["doebrite"] in init
+
+    rook = {"init": new_init("arm64"),
+            "init-rook": new_init("arm64", eb._BOARD_INIT_MARKER["rook"]),
+            "e2fsck": b"E", **sbin}
+    init, _, _, err = ota.select_payload(rook, "arm64", "emos-v0.13", "rook")
+    assert err is None and eb._BOARD_INIT_MARKER["rook"] in init
+
+
+def test_a_dev_bundle_may_name_the_board_init_by_its_plain_arch_name():
+    # The dev upload path names doebrite's build "init32" (its arch name). With
+    # no init32-doebrite present, select falls back to the arch asset and the
+    # board-match check still passes because that asset IS the board's build.
+    import em_emos_ota as ota
+    files = {"init": new_init("arm64"),
+             "init32": new_init("arm", eb._BOARD_INIT_MARKER["doebrite"]),
+             "e2fsck": b"E", **{n: n.encode() for n in ota.SBIN_ASSETS}}
+    init, _, _, err = ota.select_payload(files, "arm", "emos-v0.13", "doebrite")
+    assert err is None and eb._BOARD_INIT_MARKER["doebrite"] in init
+
+
+@pytest.mark.parametrize("arch,board", [("arm", None), ("arm64", "biscuit"),
+                                        ("arm64", "radar"), ("arm64", "donut")])
+def test_a_board_without_a_layout_variant_takes_any_arch_init(arch, board):
+    # biscuit/radar/donut have no build-time layout variant: a generic init of
+    # the right architecture serves them, and the board-match check is a no-op.
+    import em_emos_ota as ota
+    files = {"init": new_init("arm64"), "init32": new_init("arm"), "e2fsck": b"E",
+             **{n: n.encode() for n in ota.SBIN_ASSETS}}
+    _, _, _, err = ota.select_payload(files, arch, "emos-v0.13", board)
+    assert err is None, board
 
 
 def test_a_donut_payload_without_wifi_tools_is_refused():

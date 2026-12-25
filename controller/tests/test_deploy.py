@@ -3014,6 +3014,62 @@ def test_the_emos_release_workflow_asserts_what_it_publishes():
         "the compat init must still be published loose"
 
 
+def test_the_release_builds_each_boards_own_init_and_the_controller_selects_it():
+    """
+    doebrite and rook need an init built for THEIR layout — a generic one mounts
+    the wrong partitions and the device boots to nothing. The gap this guards:
+    the release once built only generic init/init32, so an emOS update rebuilt
+    those boards with the wrong init. The release now builds a variant per board
+    and the controller selects it by board AND proves it from the binary, so a
+    release missing one makes the controller refuse rather than flash it.
+
+    A board init rides INSIDE the bundle (it is OUR init.c, redistributable),
+    never as a loose asset — the published-set test above is unchanged.
+    """
+    import yaml
+    path = CONTROLLER.parent / ".github" / "workflows" / "emos-release.yml"
+    wf = path.read_text()
+
+    # Built with the board define, each from the one init.c.
+    assert "-DEMOS_DOEBRITE -o build/init32-doebrite" in wf, \
+        "the release must compile init32-doebrite with -DEMOS_DOEBRITE"
+    assert "-DEMOS_ROOK -o build/init-rook" in wf, \
+        "the release must compile init-rook with -DEMOS_ROOK"
+    # Proven distinct from the generic init of the same arch (a missing -D would
+    # produce a byte-identical binary) and carrying the marker the controller
+    # tells the build apart by.
+    assert "init32-doebrite is not a 32-bit ARM binary" in wf
+    assert "init-rook is not an aarch64 binary" in wf
+    assert 'cmp -s emos/build/init32 emos/build/init32-doebrite' in wf
+    assert 'cmp -s emos/build/init emos/build/init-rook' in wf
+    assert 'grep -q "/sbin/em-slot" emos/build/init32-doebrite' in wf
+    assert 'grep -q "/dev/block/mmcblk0p9" emos/build/init-rook' in wf
+
+    # They go INTO the bundle, not the loose published set.
+    assert "emos/build/init32-doebrite emos/build/init-rook" in wf, \
+        "both board inits must be bundled"
+    published = set()
+    for job in yaml.safe_load(wf)["jobs"].values():
+        for step in job.get("steps", []):
+            files = (step.get("with") or {}).get("files")
+            if files:
+                published |= {f.strip() for f in files.split("\n") if f.strip()}
+    assert not any("init32-doebrite" in f or "init-rook" in f for f in published), \
+        "a board init rides in the bundle, never as a loose release asset"
+
+    # The controller maps each board to its own init asset. The markers the
+    # guard checks match the strings the release greps for above.
+    ota = (CONTROLLER / "em_emos_ota.py").read_text()
+    by_board = ota[ota.index("INIT_BY_BOARD = {"):]
+    by_board = by_board[:by_board.index("}") + 1]
+    assert '"doebrite": "init32-doebrite"' in by_board
+    assert '"rook": "init-rook"' in by_board
+
+    eb = (CONTROLLER / "em_emos_build.py").read_text()
+    assert '"doebrite": b"/sbin/em-slot"' in eb
+    assert '"rook": b"/dev/block/mmcblk0p9"' in eb
+
+
 def test_the_init_architecture_is_decided_where_the_reference_is():
     """
     An init of the wrong architecture flashes fine and then produces no output at

@@ -251,14 +251,15 @@ async def status_on_connect(live, device_id: str) -> None:
     sh = lambda cmd, timeout: _emos_sh(live, cmd, timeout)
     # Same split as the update itself: doebrite settles its NAND A/B trial
     # from its own slot record and mark, not an mmcblk image.
+    board = em_state.boards.get(device_id)
     settle = (em_emos_update_doebrite.settle_on_connect
-              if em_state.boards.get(device_id) == "doebrite"
+              if board == "doebrite"
               else em_emos_update.settle_on_connect)
-    st, verdict = await settle(sh)
+    st, verdict = await settle(sh, board)
     if not st and em_state.devices.get(device_id) is live:
         await asyncio.sleep(em_shell.CONNECT_RETRY_S)      # shell plane not up yet
         if em_state.devices.get(device_id) is live and not busy(device_id):
-            st, verdict = await settle(sh)
+            st, verdict = await settle(sh, board)
     if not st:
         return
     em_dbwriter.submit(db.set_device_emos, device_id, st["version"], st["build"])
@@ -297,6 +298,21 @@ async def status_on_connect(live, device_id: str) -> None:
 INIT_ASSETS = {
     em_emos_build.ARCH_ARM64: "init",
     em_emos_build.ARCH_ARM: "init32",
+}
+
+
+# Some boards need an init built for THEIR partition layout, not just their
+# kernel architecture — a generic init would mount the wrong partitions and
+# brick the boot. These are build-time variants of init.c: doebrite
+# (-DEMOS_DOEBRITE) uses raw NAND/UBI and em-slot; rook (-DEMOS_ROOK) boots from
+# p9 and treats p10 as the Spot's TWRP. The release publishes them under these
+# names. select_payload prefers one over the plain arch init AND proves from the
+# binary that the chosen init really is that board's build
+# (em_emos_build.init_matches_board), so a release that omits or mislabels the
+# variant REFUSES rather than flashing a device with another board's init.
+INIT_BY_BOARD = {
+    "doebrite": "init32-doebrite",   # armv7, -DEMOS_DOEBRITE
+    "rook": "init-rook",             # aarch64, -DEMOS_ROOK
 }
 
 
@@ -426,8 +442,12 @@ def select_payload(files: dict, arch: str, version: str,
     Split from fetch_payload so an uploaded bundle (the emOS update's
     dev path) is selected from by the same rules as a release.
     """
-    init_name = INIT_ASSETS.get(arch,
-                                     INIT_ASSETS[em_emos_build.ARCH_ARM64])
+    # A board that needs its own layout gets its own init build, preferred over
+    # the plain arch init; a release without the variant falls back here and is
+    # caught by the board-match check below rather than shipping a wrong init.
+    board_init = INIT_BY_BOARD.get(board)
+    init_name = (board_init if board_init and board_init in files
+                 else INIT_ASSETS.get(arch, INIT_ASSETS[em_emos_build.ARCH_ARM64]))
     init = files.get(init_name)
     if init is None:
         return None, {}, version, em_http.error(
@@ -446,6 +466,19 @@ def select_payload(files: dict, arch: str, version: str,
             "bad_release_asset",
             f"The {init_name} in emOS release {version} is not usable: "
             f"{'; '.join(problems)}", 502)
+
+    # A board with its own partition layout must get THAT init build, never a
+    # generic init for its architecture — a generic one would mount the wrong
+    # partitions (doebrite's NAND/UBI; rook's p9, with TWRP on p10). Proven from
+    # the binary, so a release that omits or mislabels the variant refuses here
+    # instead of building an image that cannot boot.
+    if not em_emos_build.init_matches_board(init, board):
+        return None, {}, version, em_http.error(
+            "wrong_board_init",
+            f"the init in emOS release {version} (chosen '{init_name}') is not "
+            f"the build for this {board} device — it would mount another "
+            f"board's partitions. Cut an emOS release that carries this board's "
+            f"init.", 502)
 
     # The BINARIES are FireOS 6 only: a 32-bit kernel, or a board known to run
     # FireOS 6 on an arm64 one (em_emos_build.FIREOS6_BOARDS). init prefers

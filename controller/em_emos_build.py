@@ -768,6 +768,28 @@ def init_binary_problems(init_binary: bytes, arch: str = ARCH_ARM64) -> list:
     return problems
 
 
+# A string present ONLY in a given board's build of init.c, so a generic init
+# (or another board's) can be told apart from the one this board needs. Both
+# are build-time (#ifdef) and would mount the wrong partitions on the wrong
+# board: doebrite (-DEMOS_DOEBRITE) is the only build that names /sbin/em-slot;
+# rook (-DEMOS_ROOK) is the only one that writes /dev/block/mmcblk0p9 (every
+# other build's boot device is p10, which on rook is TWRP). A board absent here
+# has no layout variant — any init of the right architecture serves it.
+_BOARD_INIT_MARKER = {
+    "doebrite": b"/sbin/em-slot",
+    "rook": b"/dev/block/mmcblk0p9",
+}
+
+
+def init_matches_board(init_binary: bytes, board) -> bool:
+    """Whether `init_binary` is the build this board needs. True for a board
+    with no layout variant. Checked from the binary because the asset's NAME is
+    only a label — the guard must hold even if a release mislabels or omits the
+    variant and a generic init is chosen in its place."""
+    marker = _BOARD_INIT_MARKER.get(board)
+    return marker is None or marker in init_binary
+
+
 def build_emos_image(reference: bytes, init_binary: bytes, version: str,
                      build_id: str = "", sbin: dict = None,
                      system_part: int = None, board: str | None = None) -> dict:

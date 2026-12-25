@@ -117,8 +117,14 @@ def test_an_id_that_is_a_prefix_of_another_string_still_counts_once_whole():
     assert em_boards.build_knows(b"A10A33FOX2NUB", "rook") is False
 
 
-def test_emos_update_is_refused_where_p10_is_not_boot():
-    assert "Echo Spot" in em_boards.emos_update_refusal("rook")
+def test_emos_update_is_gated_on_boards_not_yet_verified_on_hardware():
+    # rook's update is built and fail-safe (boot resolves to p9, never the p10
+    # TWRP), but no over-the-network update has run on a real Spot, and it has
+    # no second boot slot — so it is gated until a supervised first run.
+    reason = em_boards.emos_update_refusal("rook")
+    assert "Echo Spot" in reason and "not yet verified" in reason
+    # Taking a board out of EMOS_OTA_UNVERIFIED is what turns the update on.
+    assert "rook" in em_boards.EMOS_OTA_UNVERIFIED
     for board in ("biscuit", "radar", "donut", "doebrite", None, "unknown"):
         assert em_boards.emos_update_refusal(board) is None
 
