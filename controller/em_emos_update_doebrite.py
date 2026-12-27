@@ -253,7 +253,7 @@ def parse_settle(out: str) -> dict:
 # The boards whose emOS lives in raw NAND behind the LK container and updates
 # through em-slot rather than an mmcblk image. The dashboard asks this to know
 # whether the network update needs em-slot and a build reference on the device.
-BOARDS = frozenset({"doebrite"})
+BOARDS = frozenset({"doebrite", "crumpet"})
 
 
 def uses_slot_update(board) -> bool:
@@ -316,15 +316,19 @@ def _between(out: str, a: str, b: str) -> str | None:
 
 def build_slot_image(reference: bytes, lk: bytes, init_binary: bytes,
                      version: str, slot: str, sbin: dict = None,
-                     build_id: str = "") -> dict:
+                     build_id: str = "", board: str = "doebrite") -> dict:
     """Build the emOS boot image for `slot` and wrap it for this board's LK.
+
+    `board` picks em_emos_build's recipe and initramfs handling. The crumpet is
+    the clockless doebrite on the same NAND and LK; both are slot-update boards
+    (BOARDS), so both reach here, and their recipes are identical.
 
     The pre-wrap image is returned too (`ref` for the device to keep as the
     next build's reference). Raises build.BuildError on any build refusal and
     ValueError on a wrap refusal."""
     bc = _load_bootchain()
     info = build.build_emos_image(reference, init_binary, version, build_id,
-                                  sbin, None, "doebrite")
+                                  sbin, None, board)
     image = info["image"]
     wrapped, manifest = bc.wrap_boot_image(image, lk, slot)
     return {
@@ -399,7 +403,7 @@ async def run_update(io) -> str:
     await io.step(f"Building emOS {version} for slot {target}")
     try:
         info = await io.offload(build_slot_image, reference, lk, init_bin,
-                                version, target, sbin)
+                                version, target, sbin, "", io.board)
     except (build.BuildError, ValueError) as e:
         raise Refused(f"{e}" + UNCHANGED)
     wrapped = info["wrapped"]

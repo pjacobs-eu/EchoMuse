@@ -117,16 +117,18 @@ def test_an_id_that_is_a_prefix_of_another_string_still_counts_once_whole():
     assert em_boards.build_knows(b"A10A33FOX2NUB", "rook") is False
 
 
-def test_the_emos_update_gate_is_empty_and_still_refuses_a_board_placed_in_it(monkeypatch):
-    # rook was verified on hardware (02ET, 2026-12-25): a supervised OTA wrote
-    # p9 (never the p10 TWRP), the Spot booted the new image, brought up WiFi
-    # and re-registered to confirm. So the gate is empty and no board is refused
-    # for being unverified.
-    assert em_boards.EMOS_OTA_UNVERIFIED == set()
+def test_the_emos_update_gate_holds_crumpet_and_refuses_it(monkeypatch):
+    # crumpet's emOS network update is implemented (it reuses doebrite's proven
+    # em-slot A/B path and init binary) but not yet run on physical crumpet
+    # hardware, so it ships dark: refused here until a supervised first run
+    # confirms it. doebrite and rook are verified, so they are NOT in the gate.
+    assert em_boards.EMOS_OTA_UNVERIFIED == {"crumpet"}
+    crumpet_reason = em_boards.emos_update_refusal("crumpet")
+    assert crumpet_reason and "crumpet" in crumpet_reason and "not yet verified" in crumpet_reason
     for board in ("biscuit", "radar", "donut", "doebrite", "rook", None, "unknown"):
         assert em_boards.emos_update_refusal(board) is None
-    # The mechanism still works: a board put back in the set is refused, with a
-    # reason naming the model and why, so a new layout can still ship dark.
+    # The mechanism is general: any board put in the set is refused, with a
+    # reason naming the model and why.
     monkeypatch.setattr(em_boards, "EMOS_OTA_UNVERIFIED", {"rook"})
     reason = em_boards.emos_update_refusal("rook")
     assert reason and "Echo Spot" in reason and "not yet verified" in reason

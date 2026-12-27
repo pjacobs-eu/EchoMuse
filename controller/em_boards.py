@@ -45,13 +45,21 @@ TYPE_IDS = {
 # ready, has confirmed it — putting a board in this set is how a new layout
 # ships dark, and taking it OUT is the single edit that turns its update on.
 #
-# Empty since the Echo Spot (rook) was verified on hardware (02ET, 2026-12-25):
-# a supervised over-the-network update wrote p9 (never the p10 TWRP), the Spot
-# booted the new image, brought up WiFi and re-registered to confirm. rook's
-# boot resolves to p9 and its init unlinks the p10 node under emOS, so neither
-# the controller nor the device's rollback can touch the recovery
-# (em_emos_update.boot_dev_for, emos/init/init.c).
-EMOS_OTA_UNVERIFIED: set[str] = set()
+# rook was verified on hardware (02ET, 2026-12-25): a supervised over-the-network
+# update wrote p9 (never the p10 TWRP), the Spot booted, brought up WiFi and
+# re-registered to confirm. rook's boot resolves to p9 and its init unlinks the
+# p10 node under emOS, so neither the controller nor the device's rollback can
+# touch the recovery (em_emos_update.boot_dev_for, emos/init/init.c).
+#
+# crumpet (the clockless doebrite) is here because its emOS network update is
+# IMPLEMENTED — it reuses doebrite's proven em-slot A/B path and init binary —
+# but has NOT yet run against physical crumpet hardware. The first install goes
+# through the installer (fastboot), which seeds em-slot and the build reference;
+# only after a supervised OTA has confirmed on a real crumpet does this entry
+# come out. doebrite's network update is already verified (03K9), so it is not
+# here: a crumpet device can register and take its server firmware now; only its
+# emOS *update* is withheld.
+EMOS_OTA_UNVERIFIED: set[str] = {"crumpet"}
 
 # No board reported is firmware from before boards (biscuit only), and
 # "unknown" is a device nothing identified, which runs biscuit's layout.

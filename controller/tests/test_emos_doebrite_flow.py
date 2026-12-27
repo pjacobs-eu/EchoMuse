@@ -342,6 +342,7 @@ def test_settle_that_gets_no_answer_acts_on_nothing():
 
 def test_slot_update_ready_reads_the_settle_probe():
     assert d.uses_slot_update("doebrite") is True
+    assert d.uses_slot_update("crumpet") is True   # the clockless doebrite, same NAND path
     assert d.uses_slot_update("biscuit") is False
     assert d.uses_slot_update(None) is False
 

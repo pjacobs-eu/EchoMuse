@@ -227,9 +227,11 @@ async def _run_update_locked(device_id: str, override: tuple | None) -> None:
         return await _update_failed(
             device_id, "the device disconnected before the update started")
     io = _EmosIO(device_id, live, override)
-    # doebrite's boot slots are raw NAND behind the LK container, not an
-    # mmcblk partition; it has its own A/B updater (em_emos_update_doebrite).
-    updater = (em_emos_update_doebrite if io.board == "doebrite"
+    # The NAND Dot 3 boards (doebrite and the clockless crumpet) keep their
+    # boot slots in raw NAND behind the LK container, not an mmcblk partition,
+    # so they use the em-slot A/B updater (em_emos_update_doebrite.BOARDS).
+    updater = (em_emos_update_doebrite
+               if em_emos_update_doebrite.uses_slot_update(io.board)
                else em_emos_update)
     try:
         version = await updater.run_update(io)
@@ -249,11 +251,11 @@ async def status_on_connect(live, device_id: str) -> None:
     if busy(device_id):
         return
     sh = lambda cmd, timeout: _emos_sh(live, cmd, timeout)
-    # Same split as the update itself: doebrite settles its NAND A/B trial
-    # from its own slot record and mark, not an mmcblk image.
+    # Same split as the update itself: a NAND slot-update board settles its
+    # A/B trial from its own slot record and mark, not an mmcblk image.
     board = em_state.boards.get(device_id)
     settle = (em_emos_update_doebrite.settle_on_connect
-              if board == "doebrite"
+              if em_emos_update_doebrite.uses_slot_update(board)
               else em_emos_update.settle_on_connect)
     st, verdict = await settle(sh, board)
     if not st and em_state.devices.get(device_id) is live:
@@ -312,6 +314,7 @@ INIT_ASSETS = {
 # variant REFUSES rather than flashing a device with another board's init.
 INIT_BY_BOARD = {
     "doebrite": "init32-doebrite",   # armv7, -DEMOS_DOEBRITE
+    "crumpet": "init32-doebrite",    # the clockless doebrite: same init binary
     "rook": "init-rook",             # aarch64, -DEMOS_ROOK
 }
 
@@ -383,7 +386,7 @@ SBIN_OPTIONAL = ("tinysshd",)
 #
 # em-slot is doebrite's raw-NAND A/B writer — the only thing that writes a boot
 # slot there (emos/doebrite/emslot.c) — and is meaningless anywhere else.
-SBIN_BY_BOARD = {"doebrite": ("em-slot",)}
+SBIN_BY_BOARD = {"doebrite": ("em-slot",), "crumpet": ("em-slot",)}
 
 
 # One archive with a manifest of sha256s — see build_payload_bundle.
