@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.29.0-pjacobs.3
+
+Fork build (`pjacobs-eu`), from GA 2.29.0. Adds the Echo Dot Gen 3 "crumpet" — the clockless sibling of the doebrite, on the same MediaTek NAND and bootloader. The controller now accepts it, builds its emOS image (the same raw-NAND em-slot A/B path and init as doebrite, with the clock gated off at runtime), and routes its emOS network update the same way. The emOS *update* ships gated until a supervised first run is verified on crumpet hardware; a crumpet still registers and takes its server firmware now. Published to `ghcr.io/pjacobs-eu/echomuse-controller`.
+
 ## 2.29.0-pjacobs.2
 
 Fork build (`pjacobs-eu`), from GA 2.29.0. Turns on the emOS network update for the Echo Spot (rook): a supervised first run was verified on hardware, so it is no longer gated. The image also carries emOS's own WiFi userspace for rook (its FireOS 5 `/system` has none — no busybox, so no udhcpc, and no wpa_supplicant), without which the Spot booted the new image but could not get on the network and rolled back. Published to `ghcr.io/pjacobs-eu/echomuse-controller`.
