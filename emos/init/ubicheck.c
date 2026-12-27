@@ -147,11 +147,16 @@ int main(void)
     snprintf(root, sizeof root, "/tmp/emos-ubicheck-none");
     expect("no UBI in sysfs at all", "userdata", 0, -1, 0, 0);
 
-    /* The doebrite is the donut's board to everything init decides by board. */
+    /* The doebrite is the donut's board to everything init decides by board,
+     * and so is the crumpet — the same board without the clock. A crumpet that
+     * fell through to biscuit would try biscuit's single WiFi module and never
+     * join a network, silently. */
     int same = board_of("A30YDR2MK8HMRV") == BOARD_DONUT
+            && board_of("A1RABVCI4QCIKC") == BOARD_DONUT
             && board_of("A32DOYMUN6DTXA") == BOARD_DONUT
-            && board_of("A30YDR2MK8HMRVX") == BOARD_BISCUIT;
-    printf("%s  the doebrite's idme type takes the donut's branches\n",
+            && board_of("A30YDR2MK8HMRVX") == BOARD_BISCUIT
+            && board_of("A1RABVCI4QCIKCX") == BOARD_BISCUIT;
+    printf("%s  the doebrite's and crumpet's idme types take the donut's branches\n",
            same ? "ok  " : "FAIL");
     fails += !same;
 

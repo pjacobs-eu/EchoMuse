@@ -540,6 +540,18 @@ var doebriteHardware = func() *Hardware {
 	return &h
 }()
 
+// crumpetHardware is the Echo Dot 3rd gen WITHOUT the clock (the "Refresh",
+// C78MP8): the same MT8167 main board (30-004397) on SLC NAND as the doebrite,
+// only missing the lp5036 clock LED board behind the fabric. The firmware never
+// opens that clock, so nothing the firmware resolves differs from the doebrite
+// — and the doebrite's parts are themselves the donut's. Copied rather than
+// shared, matching doebrite, for the day a measurement on this board moves one
+// of them.
+var crumpetHardware = func() *Hardware {
+	h := *donutHardware
+	return &h
+}()
+
 // Layout is a board's Hardware resolved on the running device: what the
 // bindings open.
 type Layout struct {

@@ -75,8 +75,19 @@ var Doebrite = &Board{
 	Hardware:     doebriteHardware,
 }
 
+// Crumpet is the Echo Dot 3rd gen WITHOUT the clock (the "Refresh", C78MP8):
+// the doebrite's board minus the lp5036 clock the firmware never opens. Its id
+// was read off its own idme (device_type_id A1RABVCI4QCIKC, 2026-12-25). Shares
+// the doebrite's donut-derived hardware; the clock is firmware-invisible, so
+// the only thing that tells it apart is this id. No Tuning.
+var Crumpet = &Board{
+	ID:           "crumpet",
+	DeviceTypeID: "A1RABVCI4QCIKC",
+	Hardware:     crumpetHardware,
+}
+
 // Known is every board the firmware can identify.
-var Known = []*Board{Biscuit, Radar, Donut, Rook, Doebrite}
+var Known = []*Board{Biscuit, Radar, Donut, Rook, Doebrite, Crumpet}
 
 // Detect returns the board beneath root, or nil when none matches. root is ""
 // on a device and a fixture directory in tests.

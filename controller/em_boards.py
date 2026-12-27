@@ -24,6 +24,7 @@ MODELS = {
     "donut": "Echo Dot Gen 3 (donut)",
     "rook": "Echo Spot Gen 1 (rook)",
     "doebrite": "Echo Dot Gen 3 with clock (doebrite)",
+    "crumpet": "Echo Dot Gen 3 (crumpet)",
 }
 
 # Amazon's product id for each board, as the firmware matches it
@@ -35,6 +36,7 @@ TYPE_IDS = {
     "donut": "A32DOYMUN6DTXA",
     "rook": "A10A33FOX2NUBK",
     "doebrite": "A30YDR2MK8HMRV",
+    "crumpet": "A1RABVCI4QCIKC",
 }
 
 # Boards whose emOS network update is IMPLEMENTED but not yet verified on

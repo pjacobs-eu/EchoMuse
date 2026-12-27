@@ -459,7 +459,7 @@ KEEP_INITRAMFS = b"keep_initramfs\0"
 # Boards whose bootloader appends skip_initramfs.
 # Doebrite's LK appends it too, with a dm-verity root (read off 03K9's lk_a,
 # 2026-12-24): three images without the rename booted FireOS' init instead.
-SKIPS_INITRAMFS = {"radar", "donut", "doebrite"}
+SKIPS_INITRAMFS = {"radar", "donut", "doebrite", "crumpet"}
 # Boards whose userspace is FireOS 6 whatever their kernel: the donut runs a
 # 32-bit FireOS 6 on an arm64 kernel, so the kernel's arch, which is all the
 # reference image shows, reads it as FireOS 5 (em_emos_ota.select_payload).
@@ -501,6 +501,12 @@ CMDLINE_RECIPES = {
     "doebrite": CmdlineRecipe(keep=("bootopt=", "lowmemorykiller.",
                                     "buildvariant=", "veritykeyid="),
                               limit=512, ramdisk_end=0x44400000),
+    # The crumpet is the same Dot 3 board and the same LK as the doebrite (only
+    # the clock is gone), so it boots through the same container with the same
+    # cmdline rules and the same reserved-log address.
+    "crumpet": CmdlineRecipe(keep=("bootopt=", "lowmemorykiller.",
+                                   "buildvariant=", "veritykeyid="),
+                             limit=512, ramdisk_end=0x44400000),
 }
 INITRD_KEY = "initrd="
 
@@ -777,6 +783,11 @@ def init_binary_problems(init_binary: bytes, arch: str = ARCH_ARM64) -> list:
 # has no layout variant — any init of the right architecture serves it.
 _BOARD_INIT_MARKER = {
     "doebrite": b"/sbin/em-slot",
+    # The crumpet shares the doebrite's EMOS_DOEBRITE init binary (one build
+    # serves both; the clock is gated at runtime by idme), so it needs the same
+    # marker: the init that names /sbin/em-slot is the NAND Dot 3 build, which
+    # is the one a crumpet needs just as a doebrite does.
+    "crumpet": b"/sbin/em-slot",
     "rook": b"/dev/block/mmcblk0p9",
 }
 

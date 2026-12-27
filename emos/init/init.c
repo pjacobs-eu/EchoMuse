@@ -1649,6 +1649,7 @@ static const char *serialno(void)
  *
  * Returns 0 and fills ubi/vol, or -1. `sys` is "/sys" (a parameter for
  * ubicheck.c). */
+#ifdef EMOS_DOEBRITE
 static int ubi_volume(const char *sys, const char *want, int need_block,
                       int *ubi, int *vol)
 {
@@ -1702,6 +1703,7 @@ static int ubi_volume(const char *sys, const char *want, int need_block,
     *vol = fv;
     return 0;
 }
+#endif /* EMOS_DOEBRITE — ubi_volume is used only by the NAND/UBI build */
 
 /* Which board this is: Amazon's idme product id, the identity the firmware
  * uses too (device/pkg/board), because the device tree reads MT8163 on every
@@ -1715,6 +1717,12 @@ static int ubi_volume(const char *sys, const char *want, int need_block,
  * userspace) is the donut's answer, and the storage is a build-time fact
  * (EMOS_DOEBRITE). */
 #define DOEBRITE_TYPE_ID "A30YDR2MK8HMRV"
+/* The same Dot 3 board WITHOUT the clock (the "Refresh", C78MP8): identical
+ * NAND storage and donut hardware, missing only the lp5036 the doebrite drives
+ * through emos/doebritedisplay. One EMOS_DOEBRITE image serves both; idme is
+ * the only thing that tells them apart, and board_has_clock() reads it so the
+ * crumpet never starts a service for a device it does not have. */
+#define CRUMPET_TYPE_ID "A1RABVCI4QCIKC"
 
 enum board { BOARD_BISCUIT, BOARD_RADAR, BOARD_DONUT, BOARD_ROOK };
 
@@ -1728,12 +1736,34 @@ static enum board board_of(const char *raw)
 {
     if (idme_type_is(raw, RADAR_TYPE_ID))
         return BOARD_RADAR;
-    if (idme_type_is(raw, DONUT_TYPE_ID) || idme_type_is(raw, DOEBRITE_TYPE_ID))
+    if (idme_type_is(raw, DONUT_TYPE_ID) || idme_type_is(raw, DOEBRITE_TYPE_ID)
+        || idme_type_is(raw, CRUMPET_TYPE_ID))
         return BOARD_DONUT;
     if (idme_type_is(raw, ROOK_TYPE_ID))
         return BOARD_ROOK;
     return BOARD_BISCUIT;
 }
+
+#ifdef EMOS_DOEBRITE
+/* Whether this unit has the doebrite's lp5036 clock. The crumpet is the same
+ * EMOS_DOEBRITE board and image without it, so the clock service is started
+ * only on a positive idme match for the doebrite. A missing idme (a RAM boot
+ * with no injected node) reads as no clock: the safe default never drives a
+ * device that may not be there. */
+static int board_has_clock(void)
+{
+    char raw[64];
+    int fd = open("/proc/idme/device_type_id", O_RDONLY);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, raw, sizeof raw - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    raw[n] = 0;
+    return idme_type_is(raw, DOEBRITE_TYPE_ID);
+}
+#endif
 
 static enum board board(void)
 {
@@ -3714,9 +3744,13 @@ int main(int argc, char **argv)
      * where the service is logged once as absent and left alone. */
 #ifdef EMOS_DOEBRITE
     /* The clock behind the doebrite's front: the time on the lp5036's 36
-     * LEDs (emos/doebritedisplay). On /data for the same reason. */
+     * LEDs (emos/doebritedisplay). On /data for the same reason. The crumpet
+     * is the same image and board without the clock, so it is started only
+     * when idme says this unit is a doebrite — never on a crumpet, where the
+     * lp5036 at 0-0030 is not there to drive. */
     static char *display[] = { "/data/local/bin/doebritedisplay", NULL };
-    svc_add("display", display, "/data/local/bin/doebritedisplay", NULL);
+    if (board_has_clock())
+        svc_add("display", display, "/data/local/bin/doebritedisplay", NULL);
 #else
     static char *display[] = { "/data/local/bin/rookdisplay", NULL };
     svc_add("display", display, "/data/local/bin/rookdisplay", NULL);
